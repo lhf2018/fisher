@@ -4,7 +4,7 @@ import os
 from datetime import date, datetime, timedelta
 from typing import Dict
 
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QObject, QLockFile, QTimer, Signal
 from PySide6.QtGui import QAction, QFont
 from PySide6.QtWidgets import QApplication, QMenu, QStyle, QSystemTrayIcon
 
@@ -26,6 +26,19 @@ from .database import Database, to_timestamp
 from .reports import export_daily_report
 from .ui import ConsentDialog, DashboardWindow
 from .window_tracker import ForegroundWindowTracker
+
+
+class SingleInstanceGuard:
+    def __init__(self, lock_path: str) -> None:
+        self._lock = QLockFile(lock_path)
+        self._lock.setStaleLockTime(0)
+
+    def acquire(self) -> bool:
+        return self._lock.tryLock(0)
+
+    def release(self) -> None:
+        if self._lock.isLocked():
+            self._lock.unlock()
 
 
 class MonitorController(QObject):
@@ -358,6 +371,13 @@ def main() -> int:
         )
         app.setFont(font)
 
+    paths = build_paths()
+    ensure_directories(paths)
+    instance_guard = SingleInstanceGuard(str(paths.data_dir / "app.lock"))
+    if not instance_guard.acquire():
+        return 0
+    app.aboutToQuit.connect(instance_guard.release)
+
     controller = MonitorController()
     start_minimized = os.getenv("ACTIVETRACE_START_MINIMIZED") == "1"
     should_show_dashboard = (not start_minimized) or (not QSystemTrayIcon.isSystemTrayAvailable())
@@ -365,6 +385,7 @@ def main() -> int:
         consent = ConsentDialog()
         if consent.exec() != ConsentDialog.DialogCode.Accepted:
             controller.shutdown()
+            instance_guard.release()
             return 1
         controller.record_consent()
         should_show_dashboard = True
@@ -374,4 +395,6 @@ def main() -> int:
     controller.emit_dashboard_update()
     if should_show_dashboard:
         shell.show_dashboard()
-    return app.exec()
+    exit_code = app.exec()
+    instance_guard.release()
+    return exit_code

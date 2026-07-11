@@ -35,9 +35,12 @@ def parse_rows(rows: Iterable[dict]) -> List[dict]:
     for row in rows:
         if is_internal_sample(row):
             continue
+        sampled_at = row["sampled_at"]
+        if not isinstance(sampled_at, datetime):
+            sampled_at = from_timestamp(sampled_at)
         parsed.append(
             {
-                "sampled_at": from_timestamp(row["sampled_at"]),
+                "sampled_at": sampled_at,
                 "app_name": row["app_name"],
                 "window_title": row["window_title"],
                 "process_id": row["process_id"],
@@ -52,6 +55,23 @@ def _signature(row: dict) -> Tuple[str, str, Optional[str]]:
     return row["app_name"], row["window_title"], row["domain"]
 
 
+def _effective_sample_seconds(
+    current_row: dict,
+    next_row: Optional[dict],
+    interval_seconds: int,
+    gap_limit: timedelta,
+) -> int:
+    if next_row is None:
+        return interval_seconds
+
+    gap_seconds = int((next_row["sampled_at"] - current_row["sampled_at"]).total_seconds())
+    if gap_seconds <= 0:
+        return 0
+    if gap_seconds > int(gap_limit.total_seconds()):
+        return interval_seconds
+    return gap_seconds
+
+
 def sessionize_samples(rows: Iterable[dict], interval_seconds: int = POLL_INTERVAL_SECONDS) -> List[dict]:
     parsed = parse_rows(rows)
     if not parsed:
@@ -60,7 +80,11 @@ def sessionize_samples(rows: Iterable[dict], interval_seconds: int = POLL_INTERV
     sessions = []
     current = None
     gap_limit = timedelta(seconds=interval_seconds * 2)
-    for row in parsed:
+    for index, row in enumerate(parsed):
+        next_row = parsed[index + 1] if index + 1 < len(parsed) else None
+        span_seconds = _effective_sample_seconds(row, next_row, interval_seconds, gap_limit)
+        span_end = row["sampled_at"] + timedelta(seconds=span_seconds)
+
         if current is None:
             current = {
                 "app_name": row["app_name"],
@@ -68,38 +92,38 @@ def sessionize_samples(rows: Iterable[dict], interval_seconds: int = POLL_INTERV
                 "domain": row["domain"],
                 "category": row["category"],
                 "start": row["sampled_at"],
-                "end": row["sampled_at"],
-                "samples": 1,
+                "end": span_end,
+                "samples": 0,
+                "duration_seconds": 0,
             }
-            continue
 
-        changed = _signature(row) != (
+        elif _signature(row) != (
             current["app_name"],
             current["window_title"],
             current["domain"],
-        )
-        gap = row["sampled_at"] - current["end"]
-        if changed or gap > gap_limit:
-            sessions.append(_finalize_session(current, interval_seconds))
+        ) or (row["sampled_at"] - current["end"]) > gap_limit:
+            sessions.append(_finalize_session(current))
             current = {
                 "app_name": row["app_name"],
                 "window_title": row["window_title"],
                 "domain": row["domain"],
                 "category": row["category"],
                 "start": row["sampled_at"],
-                "end": row["sampled_at"],
-                "samples": 1,
+                "end": span_end,
+                "samples": 0,
+                "duration_seconds": 0,
             }
-        else:
-            current["end"] = row["sampled_at"]
-            current["samples"] += 1
 
-    sessions.append(_finalize_session(current, interval_seconds))
+        current["end"] = max(current["end"], span_end)
+        current["samples"] += 1
+        current["duration_seconds"] += span_seconds
+
+    sessions.append(_finalize_session(current))
     return sessions
 
 
-def _finalize_session(session: dict, interval_seconds: int) -> dict:
-    session["duration_seconds"] = max(interval_seconds, session["samples"] * interval_seconds)
+def _finalize_session(session: dict) -> dict:
+    session["duration_seconds"] = max(0, int(session.get("duration_seconds", 0)))
     return session
 
 
@@ -156,6 +180,7 @@ def build_summary(rows: Iterable[dict], summary_date: date, interval_seconds: in
 
 def build_hourly_series(rows: Iterable[dict], interval_seconds: int = POLL_INTERVAL_SECONDS) -> List[dict]:
     parsed_rows = parse_rows(rows)
+    sessions = sessionize_samples(rows, interval_seconds=interval_seconds)
     buckets = [
         {
             "hour": hour,
@@ -168,9 +193,16 @@ def build_hourly_series(rows: Iterable[dict], interval_seconds: int = POLL_INTER
     ]
 
     for row in parsed_rows:
-        bucket = buckets[row["sampled_at"].hour]
-        bucket["seconds"] += interval_seconds
-        bucket["samples"] += 1
+        buckets[row["sampled_at"].hour]["samples"] += 1
+
+    for session in sessions:
+        cursor = session["start"]
+        end = session["end"]
+        while cursor < end:
+            next_hour = (cursor.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1))
+            segment_end = min(end, next_hour)
+            buckets[cursor.hour]["seconds"] += int((segment_end - cursor).total_seconds())
+            cursor = segment_end
 
     for previous, current in zip(parsed_rows, parsed_rows[1:]):
         if current["sampled_at"].hour == previous["sampled_at"].hour and _signature(previous) != _signature(current):
@@ -741,23 +773,41 @@ def build_achievements(today_summary: dict, weekly_summaries: Iterable[dict]) ->
 
 
 def build_score_series(rows: List[dict], interval_seconds: int) -> List[dict]:
-    if not rows:
+    sessions = sessionize_samples(rows, interval_seconds=interval_seconds)
+    if not sessions:
         return []
 
-    buckets = defaultdict(list)
-    for row in rows:
-        buckets[_bucket_start(row["sampled_at"])].append(row)
+    bucket_seconds = defaultdict(int)
+    bucket_segments = defaultdict(list)
+    for session in sessions:
+        cursor = session["start"]
+        end = session["end"]
+        while cursor < end:
+            bucket_start = _bucket_start(cursor)
+            bucket_end = bucket_start + timedelta(minutes=10)
+            segment_end = min(end, bucket_end)
+            segment_seconds = int((segment_end - cursor).total_seconds())
+            bucket_seconds[bucket_start] += segment_seconds
+            bucket_segments[bucket_start].append(
+                {
+                    "signature": (session["app_name"], session["window_title"], session["domain"]),
+                    "seconds": segment_seconds,
+                }
+            )
+            cursor = segment_end
 
-    expected_samples = max(1, int((10 * 60) / interval_seconds))
     result = []
-    for bucket_start in sorted(buckets):
-        bucket_rows = buckets[bucket_start]
-        coverage_ratio = min(1.0, len(bucket_rows) / float(expected_samples))
-        switches = _count_switches(bucket_rows)
-        longest_streak_samples = _longest_streak(bucket_rows)
+    for bucket_start in sorted(bucket_segments):
+        segments = bucket_segments[bucket_start]
+        coverage_ratio = min(1.0, bucket_seconds[bucket_start] / 600.0)
+        switches = 0
+        for previous, current in zip(segments, segments[1:]):
+            if previous["signature"] != current["signature"]:
+                switches += 1
+        longest_streak_seconds = max((segment["seconds"] for segment in segments), default=0)
 
         coverage_score = round(coverage_ratio * 70)
-        streak_score = round(min(20.0, (longest_streak_samples * interval_seconds / 600.0) * 20.0))
+        streak_score = round(min(20.0, (longest_streak_seconds / 600.0) * 20.0))
         if switches <= 1:
             switch_score = 8
         elif switches <= 4:
@@ -776,8 +826,8 @@ def build_score_series(rows: List[dict], interval_seconds: int) -> List[dict]:
                 "streak_score": int(streak_score),
                 "switch_score": int(switch_score),
                 "switches": switches,
-                "streak_seconds": int(longest_streak_samples * interval_seconds),
-                "samples": len(bucket_rows),
+                "streak_seconds": int(longest_streak_seconds),
+                "samples": int(round(bucket_seconds[bucket_start] / float(interval_seconds))),
             }
         )
     return result
