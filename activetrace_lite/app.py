@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import logging
 import os
 from datetime import date, datetime, timedelta
-from typing import Dict
+from logging.handlers import RotatingFileHandler
+from typing import Any, Dict
 
 from PySide6.QtCore import QObject, QLockFile, QTimer, Signal
 from PySide6.QtGui import QAction, QFont
@@ -14,24 +16,52 @@ from .analytics import (
     build_app_rankings,
     build_daily_series,
     build_hourly_series,
-    build_recent_focus_sessions,
+    build_interruption_sources,
     build_score_breakdown,
     build_summary,
     format_duration,
     peak_hour_label,
 )
 from .browser_bridge import BrowserBridgeServer, BrowserStateCache
-from .config import DEFAULT_BRIDGE_PORT, ensure_directories, build_paths, localize_classification_rules
+from .config import (
+    DEFAULT_BRIDGE_PORT,
+    DEFAULT_IDLE_THRESHOLD_SECONDS,
+    build_paths,
+    ensure_directories,
+    generate_bridge_token,
+    localize_classification_rules,
+)
 from .database import Database, to_timestamp
+from .idle import get_idle_seconds, is_session_locked
 from .reports import export_daily_report
-from .ui import ConsentDialog, DashboardWindow
+from .ui import ConsentDialog, DashboardWindow, build_app_icon
 from .window_tracker import ForegroundWindowTracker
+
+LOGGER = logging.getLogger("activetrace_lite")
+
+
+def setup_logging(data_dir) -> None:
+    try:
+        handler = RotatingFileHandler(
+            str(data_dir / "app.log"),
+            maxBytes=1024 * 1024,
+            backupCount=2,
+            encoding="utf-8",
+        )
+    except OSError:
+        return
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    root.addHandler(handler)
 
 
 class SingleInstanceGuard:
     def __init__(self, lock_path: str) -> None:
         self._lock = QLockFile(lock_path)
-        self._lock.setStaleLockTime(0)
+        # Keep Qt's default staleness window so a crashed instance cannot block
+        # every future start with a lock file nobody owns.
+        self._lock.setStaleLockTime(30000)
 
     def acquire(self) -> bool:
         return self._lock.tryLock(0)
@@ -60,11 +90,18 @@ class MonitorController(QObject):
             self.settings = self.database.load_settings()
 
         self.browser_cache = BrowserStateCache()
+        self.bridge_token = str(self.settings.get("bridge_token") or "")
+        if not self.bridge_token:
+            self.bridge_token = generate_bridge_token()
+            self.database.set_setting("bridge_token", self.bridge_token)
+            self.settings["bridge_token"] = self.bridge_token
         self.bridge = BrowserBridgeServer(
             host="127.0.0.1",
             port=int(self.settings.get("bridge_port", DEFAULT_BRIDGE_PORT)),
             cache=self.browser_cache,
             database=self.database,
+            token=self.bridge_token,
+            exclusion_provider=self._excluded_patterns,
         )
         self.tracker = ForegroundWindowTracker(
             self.database,
@@ -73,6 +110,9 @@ class MonitorController(QObject):
         )
         self.monitoring_enabled = bool(self.settings.get("monitoring_enabled", True))
         self.latest_sample = None
+        self._day_summary_cache: Dict[date, dict] = {}
+        self._idle = False
+        self._locked = False
 
         self.sample_timer = QTimer(self)
         self.sample_timer.timeout.connect(self.capture_sample)
@@ -94,10 +134,27 @@ class MonitorController(QObject):
         self.bridge.stop()
         self.database.close()
 
+    def _excluded_patterns(self) -> list:
+        return [str(value) for value in self.settings.get("excluded_patterns", []) if str(value).strip()]
+
     def capture_sample(self) -> None:
         if not self.monitoring_enabled:
             return
-        sample = self.tracker.capture(self.settings["classification_rules"])
+        self._locked = is_session_locked()
+        if self._locked:
+            return
+        threshold = int(self.settings.get("idle_threshold_seconds", DEFAULT_IDLE_THRESHOLD_SECONDS) or 0)
+        self._idle = threshold > 0 and get_idle_seconds() >= threshold
+        if self._idle:
+            return
+        try:
+            sample = self.tracker.capture(
+                self.settings["classification_rules"],
+                self._excluded_patterns(),
+            )
+        except Exception:  # noqa: BLE001
+            LOGGER.exception("capture_sample failed")
+            return
         if sample is None:
             return
         payload = {
@@ -111,25 +168,33 @@ class MonitorController(QObject):
         self.latest_sample = payload
         self.emit_dashboard_update()
 
+    def _summary_for_date(self, report_date: date, rows=None) -> dict:
+        interval = int(self.settings["poll_interval_seconds"])
+        if report_date == date.today():
+            if rows is None:
+                rows = self.database.fetch_today_focus_samples()
+            return build_summary(self._filter_internal_rows(rows), report_date, interval)
+        cached = self._day_summary_cache.get(report_date)
+        if cached is not None:
+            return cached
+        start = datetime.combine(report_date, datetime.min.time())
+        end = start + timedelta(days=1)
+        cached = build_summary(
+            self._filter_internal_rows(self.database.fetch_focus_samples(start, end)),
+            report_date,
+            interval,
+        )
+        self._day_summary_cache[report_date] = cached
+        return cached
+
     def get_today_summary(self) -> dict:
-        rows = self._filter_internal_rows(self.database.fetch_today_focus_samples())
-        return build_summary(rows, date.today(), interval_seconds=int(self.settings["poll_interval_seconds"]))
+        return self._summary_for_date(date.today())
 
     def get_week_summaries(self) -> list:
-        summaries = []
-        for day_offset in range(6, -1, -1):
-            report_date = date.today() - timedelta(days=day_offset)
-            start = datetime.combine(report_date, datetime.min.time())
-            end = start + timedelta(days=1)
-            rows = self._filter_internal_rows(self.database.fetch_focus_samples(start, end))
-            summaries.append(
-                build_summary(
-                    rows,
-                    report_date,
-                    interval_seconds=int(self.settings["poll_interval_seconds"]),
-                )
-            )
-        return summaries
+        return [
+            self._summary_for_date(date.today() - timedelta(days=day_offset))
+            for day_offset in range(6, -1, -1)
+        ]
 
     def build_dashboard_payload(self) -> dict:
         today_rows = self._filter_internal_rows(self.database.fetch_today_focus_samples())
@@ -153,8 +218,15 @@ class MonitorController(QObject):
             status = "paused"
         elif self.bridge.last_error:
             status = "error"
+        elif self._locked:
+            status = "locked"
+        elif self._idle:
+            status = "idle"
         else:
             status = "active"
+
+        last_extension_event = self.bridge.last_event_at or self.database.latest_browser_event_at()
+        score_breakdown = build_score_breakdown(today_summary["score_series"])
 
         return {
             "status": status,
@@ -169,13 +241,14 @@ class MonitorController(QObject):
                 today_rows,
                 interval_seconds=int(self.settings["poll_interval_seconds"]),
             ),
-            "recent_sessions": build_recent_focus_sessions(
+            "interruptions": build_interruption_sources(
                 today_rows,
                 interval_seconds=int(self.settings["poll_interval_seconds"]),
             ),
+            "extension_last_event_at": last_extension_event,
             "achievements": build_achievements(today_summary, weekly_summaries),
-            "current_score": today_summary["score_series"][-1]["score"] if today_summary["score_series"] else 0,
-            "score_breakdown": build_score_breakdown(today_summary["score_series"]),
+            "current_score": score_breakdown["score"],
+            "score_breakdown": score_breakdown,
             "average_score": average_score(today_summary["score_series"]),
             "longest_session_seconds": longest_session_seconds,
             "weekly_total_seconds": sum(day["total_seconds"] for day in weekly_summaries),
@@ -183,6 +256,11 @@ class MonitorController(QObject):
             "settings": {
                 "retention_days": int(self.settings["retention_days"]),
                 "classification_rules": dict(self.settings["classification_rules"]),
+                "excluded_patterns": self._excluded_patterns(),
+                "idle_threshold_seconds": int(
+                    self.settings.get("idle_threshold_seconds", DEFAULT_IDLE_THRESHOLD_SECONDS) or 0
+                ),
+                "bridge_token": self.bridge_token,
                 "monitoring_enabled": bool(self.settings["monitoring_enabled"]),
             },
         }
@@ -190,10 +268,18 @@ class MonitorController(QObject):
     def emit_dashboard_update(self) -> None:
         self.dashboard_updated.emit(self.build_dashboard_payload())
 
-    def save_settings(self, retention_days: int, classification_rules: Dict[str, list]) -> None:
+    def save_settings(self, prefs: Dict[str, Any]) -> None:
+        retention_days = int(prefs.get("retention_days", self.settings["retention_days"]))
+        classification_rules = dict(prefs.get("classification_rules", self.settings["classification_rules"]))
         self.database.set_setting("retention_days", retention_days)
         self.database.set_setting("classification_rules", classification_rules)
+        if "excluded_patterns" in prefs:
+            patterns = [str(value).strip() for value in prefs["excluded_patterns"] if str(value).strip()]
+            self.database.set_setting("excluded_patterns", patterns)
+        if "idle_threshold_seconds" in prefs:
+            self.database.set_setting("idle_threshold_seconds", int(prefs["idle_threshold_seconds"]))
         self.settings = self.database.load_settings()
+        self._day_summary_cache.clear()
         self.cleanup_old_data()
         self.emit_dashboard_update()
 
@@ -215,6 +301,8 @@ class MonitorController(QObject):
     def delete_all_data(self) -> None:
         self.database.delete_all_data()
         self.latest_sample = None
+        self.bridge.last_event_at = None
+        self._day_summary_cache.clear()
         self.emit_dashboard_update()
 
     def cleanup_old_data(self) -> None:
@@ -231,6 +319,8 @@ class MonitorController(QObject):
         window_title = str(row["window_title"]).strip()
         process_id = int(row["process_id"])
         if process_id in self._own_process_ids:
+            return True
+        if app_name == "lockapp.exe":
             return True
         return app_name in {"pythonw.exe", "python.exe"} and window_title == "ActiveTrace Lite"
 
@@ -257,7 +347,9 @@ class TrayShell(QObject):
         self.controller.monitoring_changed.connect(self._handle_monitoring_changed)
 
         self.tray = QSystemTrayIcon(self)
-        icon = app.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon)
+        icon = app.windowIcon()
+        if icon.isNull():
+            icon = app.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon)
         self.tray.setIcon(icon)
         self.tray.setToolTip("ActiveTrace Lite")
         self.tray.setContextMenu(self._build_menu())
@@ -313,6 +405,8 @@ class TrayShell(QObject):
             "active": "统计中",
             "paused": "已暂停",
             "error": "已降级",
+            "idle": "空闲",
+            "locked": "已锁屏",
         }
         status_text = status_map.get(payload.get("status"), "统计中")
         total_seconds = int(payload.get("today_summary", {}).get("total_seconds", 0))
@@ -358,6 +452,7 @@ class TrayShell(QObject):
 def main() -> int:
     app = QApplication([])
     app.setQuitOnLastWindowClosed(False)
+    app.setWindowIcon(build_app_icon())
     font = QFont()
     if hasattr(font, "setFamilies"):
         font.setFamilies(
@@ -373,6 +468,8 @@ def main() -> int:
 
     paths = build_paths()
     ensure_directories(paths)
+    setup_logging(paths.data_dir)
+    LOGGER.info("ActiveTrace Lite starting")
     instance_guard = SingleInstanceGuard(str(paths.data_dir / "app.lock"))
     if not instance_guard.acquire():
         return 0
@@ -396,5 +493,6 @@ def main() -> int:
     if should_show_dashboard:
         shell.show_dashboard()
     exit_code = app.exec()
+    LOGGER.info("ActiveTrace Lite stopped with code %s", exit_code)
     instance_guard.release()
     return exit_code

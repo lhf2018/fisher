@@ -1,16 +1,22 @@
 {
   "manifest_version": 3,
   "name": "ActiveTrace Lite Companion",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Sends the active tab domain to a locally running ActiveTrace Lite instance.",
   "permissions": [
-    "tabs"
+    "tabs",
+    "storage",
+    "alarms"
   ],
   "host_permissions": [
     "http://127.0.0.1:38941/*"
   ],
   "background": {
     "service_worker": "background.js"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": false
   },
   "action": {
     "default_title": "ActiveTrace Lite Companion"

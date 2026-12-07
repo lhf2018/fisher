@@ -7,10 +7,15 @@ from typing import Dict, Optional, Set
 
 import psutil
 
-from .classifier import classify_domain
+from .classifier import classify_activity, matches_exclusion
 from .models import FocusSample
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
+user32.GetForegroundWindow.restype = wintypes.HWND
+user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+user32.GetWindowTextLengthW.restype = ctypes.c_int
+user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
 
 BROWSER_PROCESSES = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe"}
 
@@ -47,7 +52,11 @@ class ForegroundWindowTracker:
         self.browser_cache = browser_cache
         self.excluded_process_ids = set(excluded_process_ids or [])
 
-    def capture(self, rules: Dict[str, list]) -> Optional[FocusSample]:
+    def capture(
+        self,
+        rules: Dict[str, list],
+        excluded_patterns: Optional[list] = None,
+    ) -> Optional[FocusSample]:
         hwnd = get_foreground_window()
         if hwnd == 0:
             return None
@@ -59,12 +68,15 @@ class ForegroundWindowTracker:
         app_name = get_process_name(process_id)
 
         domain = None
-        category = None
         if app_name.lower() in BROWSER_PROCESSES:
-            snapshot = self.browser_cache.get_recent(max_age_seconds=20, title_hint=title)
+            snapshot = self.browser_cache.get_recent(max_age_seconds=45, title_hint=title)
             if snapshot is not None:
                 domain = snapshot.domain
-                category = classify_domain(domain, rules)
+
+        if matches_exclusion(app_name, title, domain, excluded_patterns or []):
+            return None
+
+        category = classify_activity(app_name, title, domain, rules)
 
         sample = FocusSample(
             sampled_at=datetime.now(),

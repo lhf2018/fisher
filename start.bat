@@ -1,0 +1,7 @@
+@echo off
+rem ActiveTrace Lite one-click launcher
+setlocal
+cd /d "%~dp0"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\start.ps1" %*
+if errorlevel 1 pause
+endlocal

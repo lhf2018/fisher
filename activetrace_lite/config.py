@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List
@@ -10,6 +11,8 @@ APP_NAME = "ActiveTraceLite"
 POLL_INTERVAL_SECONDS = 5
 DEFAULT_RETENTION_DAYS = 30
 DEFAULT_BRIDGE_PORT = 38941
+DEFAULT_IDLE_THRESHOLD_SECONDS = 120
+IDLE_THRESHOLD_OPTIONS = (60, 120, 300, 0)
 
 LEGACY_CATEGORY_LABELS = {
     "Work": "工作",
@@ -19,9 +22,33 @@ LEGACY_CATEGORY_LABELS = {
 }
 
 DEFAULT_CLASSIFICATION_RULES = {
-    "工作": ["jira", "confluence", "notion.so", "slack.com", "teams.microsoft.com"],
-    "学习": ["github.com", "stackoverflow.com", "developer.mozilla.org", "learn.microsoft.com"],
-    "娱乐": ["youtube.com", "bilibili.com", "netflix.com", "twitch.tv"],
+    "工作": [
+        "jira",
+        "confluence",
+        "notion.so",
+        "slack.com",
+        "teams.microsoft.com",
+        "excel.exe",
+        "word.exe",
+        "powerpoint.exe",
+        "code.exe",
+    ],
+    "学习": [
+        "github.com",
+        "stackoverflow.com",
+        "developer.mozilla.org",
+        "learn.microsoft.com",
+        "anki.exe",
+        "zotero.exe",
+    ],
+    "娱乐": [
+        "youtube.com",
+        "bilibili.com",
+        "netflix.com",
+        "twitch.tv",
+        "steam.exe",
+        "spotify.exe",
+    ],
 }
 
 
@@ -58,8 +85,15 @@ def default_settings() -> Dict[str, object]:
         "retention_days": DEFAULT_RETENTION_DAYS,
         "bridge_port": DEFAULT_BRIDGE_PORT,
         "classification_rules": DEFAULT_CLASSIFICATION_RULES,
+        "excluded_patterns": [],
+        "idle_threshold_seconds": DEFAULT_IDLE_THRESHOLD_SECONDS,
+        "bridge_token": "",
         "monitoring_enabled": True,
     }
+
+
+def generate_bridge_token() -> str:
+    return secrets.token_hex(8)
 
 
 def localize_classification_rules(rules: Dict[str, List[str]]) -> Dict[str, List[str]]:

@@ -9,6 +9,7 @@ from .config import POLL_INTERVAL_SECONDS
 from .database import from_timestamp
 
 WEEKDAY_LABELS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+FOCUS_CATEGORIES = {"工作", "学习"}
 CATEGORY_LABELS = {
     "Work": "工作",
     "Learning": "学习",
@@ -257,26 +258,46 @@ def build_app_rankings(
     return ranked
 
 
-def build_recent_focus_sessions(
+def build_interruption_sources(
     rows: Iterable[dict],
     interval_seconds: int = POLL_INTERVAL_SECONDS,
-    limit: int = 3,
+    limit: int = 5,
+    minimum_focus_seconds: int = 300,
 ) -> List[dict]:
+    """Rank what pulled attention away from a sustained work/study session."""
     sessions = sessionize_samples(rows, interval_seconds=interval_seconds)
-    sessions = sorted(sessions, key=lambda session: session["end"], reverse=True)
-    result = []
-    for session in sessions[:limit]:
-        result.append(
+    sources: Dict[str, dict] = {}
+    for previous, current in zip(sessions, sessions[1:]):
+        previous_category = localize_category(previous["category"])
+        current_category = localize_category(current["category"])
+        if previous_category not in FOCUS_CATEGORIES:
+            continue
+        if previous["duration_seconds"] < minimum_focus_seconds:
+            continue
+        if _signature(previous) == _signature(current):
+            continue
+        if current_category in FOCUS_CATEGORIES:
+            continue
+        key = current["domain"] or current["app_name"]
+        entry = sources.setdefault(
+            key,
             {
-                "app_name": session["app_name"],
-                "category": localize_category(session["category"]) or "常规",
-                "context": session["domain"] or session["window_title"],
-                "start": session["start"],
-                "end": session["end"],
-                "duration_seconds": session["duration_seconds"],
-            }
+                "name": key,
+                "app_name": current["app_name"],
+                "context": current["domain"] or current["window_title"],
+                "count": 0,
+                "focused_seconds": 0,
+            },
         )
-    return result
+        entry["count"] += 1
+        entry["focused_seconds"] += int(previous["duration_seconds"])
+
+    ranked = sorted(
+        sources.values(),
+        key=lambda item: (item["count"], item["focused_seconds"]),
+        reverse=True,
+    )
+    return ranked[:limit]
 
 
 def average_score(score_series: Iterable[dict]) -> int:
@@ -343,88 +364,115 @@ def _inverse_count_progress(current: int, target: int) -> Tuple[float, str]:
     return ratio, "{0} / ≤{1} 次".format(int(current), int(target))
 
 
+def _short_minutes(seconds: int) -> str:
+    minutes = int(round(max(0, seconds) / 60.0))
+    if minutes <= 0:
+        return "0 分钟"
+    return "{0} 分钟".format(minutes)
+
+
 def build_score_breakdown(score_series: Iterable[dict]) -> dict:
     score_series = list(score_series)
     if not score_series:
         return {
             "score": 0,
-            "headline": "暂无活跃度评分。",
-            "detail": "至少完成一个 10 分钟区块的采样后，才会显示拆解结果。",
+            "level": "--",
+            "bucket_label": "",
+            "formula": "",
             "factors": [],
+            "improvement": None,
+            "partial": False,
         }
 
-    entry = score_series[-1]
+    complete_entries = [entry for entry in score_series if not entry.get("is_partial", False)]
+    entry = complete_entries[-1] if complete_entries else score_series[-1]
     coverage_ratio = float(entry.get("coverage_ratio", 0.0))
     streak_seconds = int(entry.get("streak_seconds", 0))
     switches = int(entry.get("switches", 0))
-    coverage_minutes = int(round(coverage_ratio * 10))
+    coverage_minutes = min(10, max(0, int(round(coverage_ratio * 10))))
+    streak_minutes = int(round(max(0, streak_seconds) / 60.0))
+    coverage_score = int(entry.get("coverage_score", 0))
+    streak_score = int(entry.get("streak_score", 0))
+    switch_score = int(entry.get("switch_score", 0))
+    score = int(entry.get("score", 0))
+
+    if score >= 90:
+        level = "极佳"
+    elif score >= 75:
+        level = "较高"
+    elif score >= 55:
+        level = "一般"
+    else:
+        level = "偏低"
+
+    bucket_start = entry.get("bucket_start")
+    if isinstance(bucket_start, datetime):
+        bucket_end = bucket_start + timedelta(minutes=10)
+        bucket_label = "{0} - {1}".format(bucket_start.strftime("%H:%M"), bucket_end.strftime("%H:%M"))
+    else:
+        bucket_label = "最近 10 分钟"
 
     factors = [
         {
-            "label": "记录覆盖",
+            "label": "有效记录",
             "value": "{0}/10 分钟".format(coverage_minutes),
-            "detail": "采样越完整，分数越稳定。",
-            "score": int(entry.get("coverage_score", 0)),
+            "score": coverage_score,
             "max_score": 70,
-            "progress_ratio": min(1.0, int(entry.get("coverage_score", 0)) / 70.0),
+            "progress_ratio": min(1.0, coverage_score / 70.0),
         },
         {
-            "label": "连续专注",
-            "value": format_duration(streak_seconds),
-            "detail": "连续停留在同一任务越久，专注奖励越高。",
-            "score": int(entry.get("streak_score", 0)),
+            "label": "最长连续",
+            "value": _short_minutes(streak_seconds),
+            "score": streak_score,
             "max_score": 20,
-            "progress_ratio": min(1.0, int(entry.get("streak_score", 0)) / 20.0),
+            "progress_ratio": min(1.0, streak_score / 20.0),
         },
         {
-            "label": "切换控制",
+            "label": "窗口切换",
             "value": "{0} 次".format(switches),
-            "detail": "窗口切换越克制，越容易拿到满额切换分。",
-            "score": int(entry.get("switch_score", 0)),
+            "score": switch_score,
             "max_score": 10,
-            "progress_ratio": min(1.0, int(entry.get("switch_score", 0)) / 10.0),
+            "progress_ratio": min(1.0, switch_score / 10.0),
         },
     ]
 
-    strengths = []
-    if coverage_ratio >= 0.9:
-        strengths.append("记录覆盖完整")
-    if streak_seconds >= 20 * 60:
-        strengths.append("连续专注较长")
-    if switches <= 4:
-        strengths.append("切换节奏平稳")
-
-    risks = []
-    if coverage_ratio < 0.6:
-        risks.append("覆盖偏低")
-    if streak_seconds < 10 * 60:
-        risks.append("连续专注偏短")
-    if switches > 8:
-        risks.append("切换偏多")
-
-    score = int(entry.get("score", 0))
-    if score >= 80:
-        headline = "当前区块专注度较高，保持现在的节奏即可。"
-    elif score >= 60:
-        headline = "当前区块整体稳定，还可以进一步拉长连续专注。"
-    elif score >= 40:
-        headline = "当前区块有一定活跃度，但切换或覆盖率仍在拉低分数。"
-    else:
-        headline = "当前区块偏零散，建议减少切换并持续停留在同一任务。"
-
-    detail_parts = []
-    if strengths:
-        detail_parts.append("优势：" + "、".join(strengths))
-    if risks:
-        detail_parts.append("待优化：" + "、".join(risks))
-    if not detail_parts:
-        detail_parts.append("继续记录后会显示更稳定的解释。")
+    candidates = [
+        (
+            "有效记录",
+            "coverage",
+            max(0, 70 - coverage_score),
+            "有 {0} 分钟没有记录".format(max(0, 10 - coverage_minutes)),
+        ),
+        (
+            "最长连续",
+            "streak",
+            max(0, 20 - streak_score),
+            "还差 {0} 分钟".format(max(0, 10 - streak_minutes)),
+        ),
+        (
+            "窗口切换",
+            "switch",
+            max(0, 10 - switch_score),
+            "切换了 {0} 次".format(switches),
+        ),
+    ]
+    label, _, gain, note = max(candidates, key=lambda item: item[2])
+    improvement = None
+    if gain > 0:
+        improvement = {
+            "label": label,
+            "gain": int(gain),
+            "note": note,
+        }
 
     return {
         "score": score,
-        "headline": headline,
-        "detail": "；".join(detail_parts),
+        "level": level,
+        "bucket_label": bucket_label,
+        "formula": "{0} + {1} + {2} = {3}".format(coverage_score, streak_score, switch_score, score),
         "factors": factors,
+        "improvement": improvement,
+        "partial": bool(entry.get("is_partial", False)),
     }
 
 
@@ -514,7 +562,7 @@ def build_achievements(today_summary: dict, weekly_summaries: Iterable[dict]) ->
             title,
             description,
             today_total_seconds >= threshold,
-            "#6C5CE7",
+            "#7C6CF6",
             "时长",
             progress_ratio,
             progress_text,
@@ -535,7 +583,7 @@ def build_achievements(today_summary: dict, weekly_summaries: Iterable[dict]) ->
             title,
             description,
             longest_session >= threshold,
-            "#00CEC9",
+            "#2DD4BF",
             "专注",
             progress_ratio,
             progress_text,
@@ -796,10 +844,14 @@ def build_score_series(rows: List[dict], interval_seconds: int) -> List[dict]:
             )
             cursor = segment_end
 
+    data_end = max(session["end"] for session in sessions)
     result = []
     for bucket_start in sorted(bucket_segments):
         segments = bucket_segments[bucket_start]
-        coverage_ratio = min(1.0, bucket_seconds[bucket_start] / 600.0)
+        bucket_total_seconds = bucket_seconds[bucket_start]
+        bucket_end = bucket_start + timedelta(minutes=10)
+        is_partial = bucket_end > data_end and bucket_total_seconds < 600
+        coverage_ratio = min(1.0, bucket_total_seconds / 600.0)
         switches = 0
         for previous, current in zip(segments, segments[1:]):
             if previous["signature"] != current["signature"]:
@@ -809,13 +861,13 @@ def build_score_series(rows: List[dict], interval_seconds: int) -> List[dict]:
         coverage_score = round(coverage_ratio * 70)
         streak_score = round(min(20.0, (longest_streak_seconds / 600.0) * 20.0))
         if switches <= 1:
-            switch_score = 8
-        elif switches <= 4:
             switch_score = 10
+        elif switches <= 4:
+            switch_score = 8
         elif switches <= 8:
-            switch_score = 6
+            switch_score = 5
         else:
-            switch_score = max(0, 10 - (switches - 8) * 2)
+            switch_score = max(0, 5 - (switches - 8))
 
         result.append(
             {
@@ -827,7 +879,8 @@ def build_score_series(rows: List[dict], interval_seconds: int) -> List[dict]:
                 "switch_score": int(switch_score),
                 "switches": switches,
                 "streak_seconds": int(longest_streak_seconds),
-                "samples": int(round(bucket_seconds[bucket_start] / float(interval_seconds))),
+                "samples": int(round(bucket_total_seconds / float(interval_seconds))),
+                "is_partial": bool(is_partial),
             }
         )
     return result

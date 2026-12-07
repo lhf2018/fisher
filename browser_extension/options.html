@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>ActiveTrace Lite 配对</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      body {
+        margin: 0;
+        padding: 24px;
+        background: #0a0b11;
+        color: #eceef6;
+        font: 13px/1.6 "Segoe UI", "Microsoft YaHei UI", sans-serif;
+      }
+      h1 {
+        margin: 0 0 6px;
+        font-size: 16px;
+        font-weight: 600;
+      }
+      p {
+        margin: 0 0 16px;
+        color: #8b90a3;
+        font-size: 12px;
+      }
+      label {
+        display: block;
+        margin-bottom: 6px;
+        color: #c9cddb;
+        font-size: 12px;
+      }
+      input {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 9px 12px;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        border-radius: 10px;
+        background: rgba(255, 255, 255, 0.04);
+        color: #eceef6;
+        font: inherit;
+        letter-spacing: 0.5px;
+      }
+      .row {
+        display: flex;
+        gap: 10px;
+        margin-top: 14px;
+      }
+      button {
+        padding: 9px 16px;
+        border: none;
+        border-radius: 10px;
+        background: #7c6cf6;
+        color: #0a0b11;
+        font: inherit;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      button.secondary {
+        background: rgba(255, 255, 255, 0.08);
+        color: #eceef6;
+      }
+      #status {
+        margin-top: 14px;
+        color: #8b90a3;
+        font-size: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>连接 ActiveTrace Lite</h1>
+    <p>在桌面端「设置 → 浏览器扩展」中复制配对口令，粘贴到下方。</p>
+    <label for="token">配对口令</label>
+    <input id="token" type="text" autocomplete="off" spellcheck="false" />
+    <div class="row">
+      <button id="save">保存</button>
+      <button id="test" class="secondary">测试连接</button>
+    </div>
+    <div id="status"></div>
+    <script src="options.js"></script>
+  </body>
+</html>

@@ -11,6 +11,7 @@ from .config import default_settings
 from .models import BrowserSnapshot, FocusSample
 
 TIMESTAMP_FORMAT = "%Y-%m-%d %H:%M:%S"
+SCHEMA_VERSION = 2
 
 
 def to_timestamp(value: datetime) -> str:
@@ -30,6 +31,8 @@ class Database:
     def initialize(self) -> None:
         with self._lock:
             cursor = self.connection.cursor()
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA synchronous=NORMAL")
             cursor.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS settings (
@@ -65,8 +68,17 @@ class Database:
 
                 CREATE INDEX IF NOT EXISTS idx_browser_events_observed_at
                 ON browser_events(observed_at);
+
+                CREATE TABLE IF NOT EXISTS review_notes (
+                    day TEXT PRIMARY KEY,
+                    note TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
+            version = int(cursor.execute("PRAGMA user_version").fetchone()[0])
+            if version < SCHEMA_VERSION:
+                cursor.execute("PRAGMA user_version = {0}".format(SCHEMA_VERSION))
             self.connection.commit()
         self.ensure_default_settings()
 
@@ -180,6 +192,7 @@ class Database:
         with self._lock:
             self.connection.execute("DELETE FROM focus_samples")
             self.connection.execute("DELETE FROM browser_events")
+            self.connection.execute("DELETE FROM review_notes")
             self.connection.commit()
 
     def fetch_focus_samples(self, start: datetime, end: datetime) -> List[sqlite3.Row]:
@@ -200,6 +213,41 @@ class Database:
         start = datetime.combine(today, datetime.min.time())
         end = start + timedelta(days=1)
         return self.fetch_focus_samples(start, end)
+
+    def get_review_note(self, day: date) -> str:
+        with self._lock:
+            row = self.connection.execute(
+                "SELECT note FROM review_notes WHERE day = ?",
+                (day.isoformat(),),
+            ).fetchone()
+        return str(row["note"]) if row is not None else ""
+
+    def save_review_note(self, day: date, note: str) -> None:
+        note = (note or "").strip()
+        with self._lock:
+            if note:
+                self.connection.execute(
+                    """
+                    INSERT OR REPLACE INTO review_notes(day, note, updated_at)
+                    VALUES (?, ?, ?)
+                    """,
+                    (day.isoformat(), note, to_timestamp(datetime.now())),
+                )
+            else:
+                self.connection.execute(
+                    "DELETE FROM review_notes WHERE day = ?",
+                    (day.isoformat(),),
+                )
+            self.connection.commit()
+
+    def latest_browser_event_at(self) -> Optional[datetime]:
+        with self._lock:
+            row = self.connection.execute(
+                "SELECT MAX(observed_at) AS observed_at FROM browser_events"
+            ).fetchone()
+        if row is None or row["observed_at"] is None:
+            return None
+        return from_timestamp(row["observed_at"])
 
     def latest_focus_sample(self) -> Optional[sqlite3.Row]:
         with self._lock:

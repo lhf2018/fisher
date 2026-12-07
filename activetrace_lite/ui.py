@@ -1,11 +1,26 @@
 from __future__ import annotations
 
 import json
+import sys
+from datetime import datetime
 from typing import Callable, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import Property, QEasingCurve, QPropertyAnimation, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QPointF
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QFont,
+    QIcon,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QRadialGradient,
+)
 from PySide6.QtWidgets import (
+    QApplication,
     QBoxLayout,
     QButtonGroup,
     QCheckBox,
@@ -32,19 +47,172 @@ from PySide6.QtWidgets import (
 )
 
 from .analytics import format_duration
-from .classifier import classify_domain
 from .config import rules_to_pretty_json
 
-BACKGROUND = "#0B0E14"
-CARD = "rgba(255,255,255,0.05)"
-CARD_BORDER = "rgba(255,255,255,0.10)"
-TEXT_PRIMARY = "#F0F4FF"
-TEXT_SECONDARY = "#8892B0"
-ACCENT_PRIMARY = "#6C5CE7"
-ACCENT_SECONDARY = "#00CEC9"
-SUCCESS = "#4ADE80"
-WARNING = "#F59E0B"
-ERROR = "#F87171"
+BACKGROUND = "#08090E"
+CARD = "rgba(255,255,255,0.045)"
+CARD_BORDER = "rgba(255,255,255,0.075)"
+TEXT_PRIMARY = "#ECEEF6"
+TEXT_SECONDARY = "#8B90A3"
+ACCENT_PRIMARY = "#7C6CF6"
+ACCENT_SECONDARY = "#2DD4BF"
+SUCCESS = "#34D399"
+WARNING = "#F5A524"
+ERROR = "#F16A6A"
+
+
+def build_app_icon() -> QIcon:
+    pixmap = QPixmap(64, 64)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    gradient = QLinearGradient(4, 4, 60, 60)
+    gradient.setColorAt(0.0, QColor(ACCENT_PRIMARY))
+    gradient.setColorAt(1.0, QColor(ACCENT_SECONDARY))
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(gradient)
+    painter.drawRoundedRect(QRectF(3, 3, 58, 58), 16, 16)
+    font = QFont()
+    font.setPixelSize(30)
+    font.setWeight(QFont.Weight.Bold)
+    painter.setFont(font)
+    painter.setPen(QColor("#0A0B11"))
+    painter.drawText(QRectF(3, 3, 58, 58), Qt.AlignmentFlag.AlignCenter, "A")
+    painter.end()
+    return QIcon(pixmap)
+
+
+class AuroraRoot(QWidget):
+    """Root canvas that paints the ambient background gradients."""
+
+    def paintEvent(self, event) -> None:
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(self.rect())
+
+        base = QLinearGradient(rect.topLeft(), rect.bottomLeft())
+        base.setColorAt(0.0, QColor("#0B0C13"))
+        base.setColorAt(0.55, QColor("#08090F"))
+        base.setColorAt(1.0, QColor("#07080C"))
+        painter.fillRect(rect, base)
+
+        primary_glow = QRadialGradient(
+            QPointF(rect.width() * 0.16, -rect.height() * 0.08), rect.width() * 0.72
+        )
+        primary_glow.setColorAt(0.0, QColor(124, 108, 246, 34))
+        primary_glow.setColorAt(0.45, QColor(124, 108, 246, 12))
+        primary_glow.setColorAt(1.0, QColor(124, 108, 246, 0))
+        painter.fillRect(rect, primary_glow)
+
+        secondary_glow = QRadialGradient(
+            QPointF(rect.width() * 0.95, rect.height() * 1.05), rect.width() * 0.62
+        )
+        secondary_glow.setColorAt(0.0, QColor(45, 212, 191, 22))
+        secondary_glow.setColorAt(0.5, QColor(45, 212, 191, 7))
+        secondary_glow.setColorAt(1.0, QColor(45, 212, 191, 0))
+        painter.fillRect(rect, secondary_glow)
+
+
+class GlassFrame(QFrame):
+    """Rounded surface with a soft gradient fill and hairline border."""
+
+    def __init__(
+        self,
+        parent=None,
+        radius: float = 20.0,
+        tint: Optional[str] = None,
+        intensity: float = 1.0,
+    ) -> None:
+        super().__init__(parent)
+        self._radius = float(radius)
+        self._tint = QColor(tint) if tint else None
+        self._intensity = float(intensity)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+
+    def paintEvent(self, event) -> None:
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        path = QPainterPath()
+        path.addRoundedRect(rect, self._radius, self._radius)
+
+        fill = QLinearGradient(rect.topLeft(), rect.bottomLeft())
+        fill.setColorAt(0.0, QColor(255, 255, 255, int(20 * self._intensity)))
+        fill.setColorAt(0.5, QColor(255, 255, 255, int(12 * self._intensity)))
+        fill.setColorAt(1.0, QColor(255, 255, 255, int(7 * self._intensity)))
+        painter.fillPath(path, fill)
+
+        if self._tint is not None:
+            tint = QLinearGradient(rect.topLeft(), rect.bottomRight())
+            top = QColor(self._tint)
+            top.setAlpha(int(48 * self._intensity))
+            middle = QColor(self._tint)
+            middle.setAlpha(int(16 * self._intensity))
+            bottom = QColor(self._tint)
+            bottom.setAlpha(int(7 * self._intensity))
+            tint.setColorAt(0.0, top)
+            tint.setColorAt(0.55, middle)
+            tint.setColorAt(1.0, bottom)
+            painter.fillPath(path, tint)
+
+        border = QLinearGradient(rect.topLeft(), rect.bottomLeft())
+        border.setColorAt(0.0, QColor(255, 255, 255, 54))
+        border.setColorAt(0.4, QColor(255, 255, 255, 20))
+        border.setColorAt(1.0, QColor(255, 255, 255, 9))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QBrush(border), 1.0))
+        painter.drawPath(path)
+
+
+class LogoMark(QWidget):
+    """Small gradient app mark used in the sidebar header."""
+
+    def __init__(self, size: int = 34, parent=None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(size, size)
+        self._radius = size * 0.32
+
+    def paintEvent(self, event) -> None:
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        gradient = QLinearGradient(rect.topLeft(), rect.bottomRight())
+        gradient.setColorAt(0.0, QColor("#8B7CFF"))
+        gradient.setColorAt(1.0, QColor("#2DD4BF"))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(gradient)
+        painter.drawRoundedRect(rect, self._radius, self._radius)
+
+        font = QFont(self.font())
+        font.setPixelSize(int(self.width() * 0.48))
+        font.setWeight(QFont.Weight.Bold)
+        painter.setFont(font)
+        painter.setPen(QColor("#0A0B11"))
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, "A")
+
+
+def apply_dark_title_bar(widget) -> None:
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        hwnd = int(widget.winId())
+        enabled = ctypes.c_int(1)
+        for attribute in (20, 19):
+            result = ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                ctypes.c_void_p(hwnd),
+                ctypes.c_uint(attribute),
+                ctypes.byref(enabled),
+                ctypes.sizeof(enabled),
+            )
+            if result == 0:
+                break
+    except Exception:  # noqa: BLE001
+        return
 
 
 def compact_duration(seconds: int) -> str:
@@ -147,11 +315,11 @@ def clear_layout(layout) -> None:
 
 
 def make_card(title: str, subtitle: str = "") -> QFrame:
-    card = QFrame()
+    card = GlassFrame(radius=20)
     card.setObjectName("glassCard")
     layout = QVBoxLayout(card)
-    layout.setContentsMargins(24, 22, 24, 22)
-    layout.setSpacing(16)
+    layout.setContentsMargins(22, 20, 22, 20)
+    layout.setSpacing(14)
 
     header = QWidget()
     header_layout = QVBoxLayout(header)
@@ -171,177 +339,12 @@ def make_card(title: str, subtitle: str = "") -> QFrame:
 
 def category_accent(category: str) -> str:
     accents = {
-        "工作": "#6C5CE7",
-        "学习": "#00CEC9",
-        "娱乐": "#F87171",
-        "未分类": "#64748B",
+        "工作": "#7C6CF6",
+        "学习": "#2DD4BF",
+        "娱乐": "#F16A6A",
+        "未分类": "#6B7280",
     }
-    return accents.get(category, "#4ADE80")
-
-
-class MarqueeLabel(QWidget):
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        self._text = ""
-        self._offset = 0.0
-        self._timer = QTimer(self)
-        self._timer.timeout.connect(self._tick)
-        self._timer.start(35)
-        self.setMinimumHeight(32)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-
-    def setMarqueeText(self, text: str) -> None:
-        text = text or "等待检测活动窗口"
-        if text != self._text:
-            self._text = text
-            self._offset = 0.0
-            self.update()
-
-    def _tick(self) -> None:
-        metrics = self.fontMetrics()
-        text_width = metrics.horizontalAdvance(self._text)
-        if text_width <= self.width() - 8:
-            return
-        span = metrics.horizontalAdvance(self._text + "     ")
-        if span <= 0:
-            return
-        self._offset = (self._offset + 1.25) % span
-        self.update()
-
-    def paintEvent(self, event) -> None:
-        del event
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-        font = QFont(self.font())
-        font.setPointSize(18)
-        font.setWeight(QFont.Weight.DemiBold)
-        painter.setFont(font)
-        painter.setPen(QColor(TEXT_PRIMARY))
-        rect = self.rect().adjusted(0, 0, -2, 0)
-        metrics = painter.fontMetrics()
-        if metrics.horizontalAdvance(self._text) <= rect.width():
-            painter.drawText(rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self._text)
-            return
-
-        text = self._text + "     "
-        span = metrics.horizontalAdvance(text)
-        baseline = int(rect.center().y() + (metrics.ascent() - metrics.descent()) / 2)
-        x = -self._offset
-        while x < rect.width():
-            painter.drawText(int(x), baseline, text)
-            x += span
-
-
-class StatusDot(QWidget):
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        self._status = "active"
-        self.setFixedSize(18, 18)
-
-    def set_status(self, status: str) -> None:
-        self._status = status
-        self.update()
-
-    def _color(self) -> QColor:
-        if self._status == "paused":
-            return QColor(WARNING)
-        if self._status == "error":
-            return QColor(ERROR)
-        return QColor(SUCCESS)
-
-    def paintEvent(self, event) -> None:
-        del event
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        color = self._color()
-        painter.setPen(Qt.PenStyle.NoPen)
-        glow = QColor(color)
-        glow.setAlpha(80)
-        painter.setBrush(glow)
-        painter.drawEllipse(QRectF(1, 1, 16, 16))
-        painter.setBrush(color)
-        painter.drawEllipse(QRectF(4, 4, 10, 10))
-
-
-class AppBadgeWidget(QWidget):
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        self._pulse = 0.0
-        self._flip = 0.0
-        self._current_initial = "--"
-        self._pending_initial = "--"
-        self._pulse_animation = QPropertyAnimation(self, b"pulse", self)
-        self._pulse_animation.setStartValue(0.0)
-        self._pulse_animation.setEndValue(1.0)
-        self._pulse_animation.setDuration(2200)
-        self._pulse_animation.setLoopCount(-1)
-        self._pulse_animation.setEasingCurve(QEasingCurve.Type.InOutSine)
-        self._pulse_animation.start()
-        self._flip_animation = QPropertyAnimation(self, b"flip", self)
-        self._flip_animation.setStartValue(0.0)
-        self._flip_animation.setEndValue(1.0)
-        self._flip_animation.setDuration(320)
-        self._flip_animation.setEasingCurve(QEasingCurve.Type.InOutCubic)
-        self._flip_animation.finished.connect(self._apply_pending_initial)
-        self.setFixedSize(86, 86)
-
-    def set_app_name(self, app_name: str) -> None:
-        initial = app_badge_text(app_name)
-        if initial == self._current_initial:
-            return
-        self._pending_initial = initial
-        self._flip_animation.stop()
-        self._flip_animation.start()
-
-    def _apply_pending_initial(self) -> None:
-        self._current_initial = self._pending_initial
-        self._flip = 0.0
-        self.update()
-
-    def get_pulse(self) -> float:
-        return self._pulse
-
-    def set_pulse(self, value: float) -> None:
-        self._pulse = value
-        self.update()
-
-    def get_flip(self) -> float:
-        return self._flip
-
-    def set_flip(self, value: float) -> None:
-        self._flip = value
-        self.update()
-
-    pulse = Property(float, get_pulse, set_pulse)
-    flip = Property(float, get_flip, set_flip)
-
-    def paintEvent(self, event) -> None:
-        del event
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        glow = QLinearGradient(0, 0, self.width(), self.height())
-        glow.setColorAt(0.0, QColor(108, 92, 231, int(50 + self._pulse * 40)))
-        glow.setColorAt(1.0, QColor(0, 206, 201, int(70 + self._pulse * 50)))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(glow)
-        painter.drawEllipse(QRectF(2, 2, self.width() - 4, self.height() - 4))
-
-        painter.setBrush(QColor(14, 18, 28))
-        painter.drawEllipse(QRectF(11, 11, self.width() - 22, self.height() - 22))
-
-        display_initial = self._current_initial if self._flip < 0.5 else self._pending_initial
-        font = QFont(self.font())
-        font.setPointSize(19 if len(display_initial) > 1 else 25)
-        font.setWeight(QFont.Weight.Bold)
-        painter.setFont(font)
-        painter.save()
-        painter.translate(self.rect().center())
-        scale_x = 0.25 + 0.75 * abs(1.0 - (2.0 * self._flip))
-        painter.scale(scale_x, 1.0)
-        painter.setPen(QColor(TEXT_PRIMARY))
-        rect = QRectF(-24, -24, 48, 48)
-        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, display_initial)
-        painter.restore()
+    return accents.get(category, "#34D399")
 
 
 class ScoreRingWidget(QWidget):
@@ -390,27 +393,40 @@ class ScoreRingWidget(QWidget):
         del event
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rect = QRectF(12, 12, self.width() - 24, self.height() - 24)
+        thickness = max(8.0, min(12.0, self.width() * 0.078))
+        inset = thickness / 2.0 + 5.0
+        rect = QRectF(inset, inset, self.width() - inset * 2, self.height() - inset * 2)
 
-        painter.setPen(QPen(QColor(255, 255, 255, 22), 12))
+        painter.setPen(QPen(QColor(255, 255, 255, 18), thickness))
         painter.drawArc(rect, 0, 360 * 16)
 
+        span_angle = int(-360 * 16 * (self._score / 100.0))
         color = self._score_color()
+
+        halo = QColor(color)
+        halo.setAlpha(58)
+        halo_pen = QPen(halo, thickness + 9)
+        halo_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(halo_pen)
+        if span_angle:
+            painter.drawArc(rect, 90 * 16, span_angle)
+
         gradient = QLinearGradient(rect.topLeft(), rect.bottomRight())
-        gradient.setColorAt(0.0, QColor(108, 92, 231))
+        gradient.setColorAt(0.0, QColor(ACCENT_PRIMARY))
         gradient.setColorAt(1.0, color)
-        pen = QPen(gradient, 12)
+        pen = QPen(gradient, thickness)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         painter.setPen(pen)
-        span_angle = int(-360 * 16 * (self._score / 100.0))
-        painter.drawArc(rect, 90 * 16, span_angle)
+        if span_angle:
+            painter.drawArc(rect, 90 * 16, span_angle)
 
-        painter.setPen(QColor(TEXT_PRIMARY))
         value_font = QFont(self.font())
-        value_font.setPointSize(22 if self.width() < 120 else 24)
-        value_font.setWeight(QFont.Weight.Bold)
+        value_font.setPointSize(max(18, int(self.width() * 0.155)))
+        value_font.setWeight(QFont.Weight.DemiBold)
         painter.setFont(value_font)
-        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, str(int(round(self._score))))
+        painter.setPen(QColor(TEXT_PRIMARY))
+        value_rect = QRectF(rect.left(), rect.top(), rect.width(), rect.height())
+        painter.drawText(value_rect, Qt.AlignmentFlag.AlignCenter, str(int(round(self._score))))
 
 
 class BarChartWidget(QWidget):
@@ -421,7 +437,7 @@ class BarChartWidget(QWidget):
         self._animation = QPropertyAnimation(self, b"reveal", self)
         self._animation.setDuration(500)
         self._animation.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self.setMinimumHeight(250)
+        self.setMinimumHeight(210)
         self.setMouseTracking(True)
 
     def set_series(self, series: List[dict]) -> None:
@@ -465,8 +481,8 @@ class BarChartWidget(QWidget):
         del event
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        chart = self.rect().adjusted(24, 18, -24, -42)
-        painter.setPen(QPen(QColor(255, 255, 255, 18), 1))
+        chart = self.rect().adjusted(24, 36, -24, -46)
+        painter.setPen(QPen(QColor(255, 255, 255, 13), 1))
         for step in range(4):
             y = chart.bottom() - (step / 3.0) * chart.height()
             painter.drawLine(chart.left(), int(y), chart.right(), int(y))
@@ -478,27 +494,42 @@ class BarChartWidget(QWidget):
 
         max_seconds = max(max(item["seconds"], 1) for item in self._series)
         slot = chart.width() / float(len(self._series))
-        bar_width = min(42.0, slot * 0.62)
+        bar_width = min(58.0, slot * 0.58)
 
         for index, item in enumerate(self._series):
             x = chart.left() + (index * slot) + (slot - bar_width) / 2.0
             normalized = item["seconds"] / float(max_seconds)
-            height = max(10.0, normalized * chart.height() * self._reveal) if item["seconds"] else 8.0
+            has_value = item["seconds"] > 0
+            height = max(10.0, normalized * chart.height() * self._reveal) if has_value else 4.0
             y = chart.bottom() - height
 
-            gradient = QLinearGradient(x, y, x, chart.bottom())
-            gradient.setColorAt(0.0, QColor(108, 92, 231, 240))
-            gradient.setColorAt(1.0, QColor(0, 206, 201, 180))
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(gradient)
-            painter.drawRoundedRect(QRectF(x, y, bar_width, height), 12, 12)
+            if has_value:
+                gradient = QLinearGradient(x, y, x, chart.bottom())
+                gradient.setColorAt(0.0, QColor(148, 134, 255, 255))
+                gradient.setColorAt(0.55, QColor(124, 108, 246, 205))
+                gradient.setColorAt(1.0, QColor(45, 212, 191, 120))
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(gradient)
+            else:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(255, 255, 255, 30))
+            radius = min(10.0, bar_width / 2.0)
+            painter.drawRoundedRect(QRectF(x, y, bar_width, height), radius, radius)
 
-            painter.setPen(QColor(TEXT_PRIMARY))
-            value_rect = QRectF(x - 10, y - 22, bar_width + 20, 18)
-            painter.drawText(value_rect, Qt.AlignmentFlag.AlignCenter, compact_duration(item["seconds"]))
+            label_font = QFont(self.font())
+            label_font.setPointSizeF(8.4)
+            painter.setFont(label_font)
+            if has_value:
+                painter.setPen(QColor(TEXT_PRIMARY))
+                value_rect = QRectF(x - 12, y - 24, bar_width + 24, 18)
+                painter.drawText(
+                    value_rect,
+                    Qt.AlignmentFlag.AlignCenter,
+                    compact_duration(item["seconds"]),
+                )
 
             painter.setPen(QColor(TEXT_SECONDARY))
-            label_rect = QRectF(x - 10, chart.bottom() + 8, bar_width + 20, 18)
+            label_rect = QRectF(x - 12, chart.bottom() + 9, bar_width + 24, 18)
             painter.drawText(label_rect, Qt.AlignmentFlag.AlignCenter, item["label"])
 
 
@@ -510,7 +541,7 @@ class LineChartWidget(QWidget):
         self._animation = QPropertyAnimation(self, b"reveal", self)
         self._animation.setDuration(520)
         self._animation.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self.setMinimumHeight(250)
+        self.setMinimumHeight(210)
         self.setMouseTracking(True)
 
     def set_series(self, series: List[dict]) -> None:
@@ -553,8 +584,10 @@ class LineChartWidget(QWidget):
         del event
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        chart = self.rect().adjusted(24, 18, -24, -60)
-        painter.setPen(QPen(QColor(255, 255, 255, 18), 1))
+        chart = self.rect().adjusted(24, 36, -24, -60)
+        grid_pen = QPen(QColor(255, 255, 255, 12), 1)
+        grid_pen.setStyle(Qt.PenStyle.DashLine)
+        painter.setPen(grid_pen)
         for step in range(5):
             y = chart.bottom() - (step / 4.0) * chart.height()
             painter.drawLine(chart.left(), int(y), chart.right(), int(y))
@@ -565,8 +598,6 @@ class LineChartWidget(QWidget):
             return
 
         max_seconds = max(max(item["seconds"], 1) for item in self._series)
-        path = QPainterPath()
-        area = QPainterPath()
         points = []
         slot = chart.width() / float(max(1, len(self._series) - 1))
         for index, item in enumerate(self._series):
@@ -574,45 +605,89 @@ class LineChartWidget(QWidget):
             y = chart.bottom() - ((item["seconds"] / float(max_seconds)) * chart.height() * self._reveal)
             points.append((x, y, item))
 
-        if points:
-            path.moveTo(points[0][0], points[0][1])
-            area.moveTo(points[0][0], chart.bottom())
-            area.lineTo(points[0][0], points[0][1])
-            for x, y, _ in points[1:]:
-                path.lineTo(x, y)
-                area.lineTo(x, y)
-            area.lineTo(points[-1][0], chart.bottom())
-            area.closeSubpath()
+        def build_smooth_path(pts):
+            smooth = QPainterPath()
+            smooth.moveTo(pts[0][0], pts[0][1])
+            for i in range(len(pts) - 1):
+                p0 = pts[max(0, i - 1)]
+                p1 = pts[i]
+                p2 = pts[i + 1]
+                p3 = pts[min(len(pts) - 1, i + 2)]
+                smooth.cubicTo(
+                    p1[0] + (p2[0] - p0[0]) / 6.0,
+                    p1[1] + (p2[1] - p0[1]) / 6.0,
+                    p2[0] - (p3[0] - p1[0]) / 6.0,
+                    p2[1] - (p3[1] - p1[1]) / 6.0,
+                    p2[0],
+                    p2[1],
+                )
+            return smooth
+
+        path = build_smooth_path(points)
+        area = QPainterPath(path)
+        area.lineTo(points[-1][0], chart.bottom())
+        area.lineTo(points[0][0], chart.bottom())
+        area.closeSubpath()
 
         fill = QLinearGradient(chart.left(), chart.top(), chart.left(), chart.bottom())
-        fill.setColorAt(0.0, QColor(0, 206, 201, 110))
-        fill.setColorAt(1.0, QColor(108, 92, 231, 20))
+        fill.setColorAt(0.0, QColor(45, 212, 191, 96))
+        fill.setColorAt(0.55, QColor(124, 108, 246, 34))
+        fill.setColorAt(1.0, QColor(124, 108, 246, 0))
         painter.fillPath(area, fill)
-        painter.setPen(QPen(QColor(0, 206, 201), 3))
+
+        line_pen = QPen(QColor(ACCENT_SECONDARY), 2.4)
+        line_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        line_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(line_pen)
         painter.drawPath(path)
 
-        peak = max(points, key=lambda item: item[2]["seconds"]) if points else None
+        peak = max(points, key=lambda item: item[2]["seconds"])
+        if peak[2]["seconds"] > 0:
+            guide_pen = QPen(QColor(255, 255, 255, 26), 1)
+            guide_pen.setStyle(Qt.PenStyle.DashLine)
+            painter.setPen(guide_pen)
+            painter.drawLine(int(peak[0]), chart.top(), int(peak[0]), chart.bottom())
+
+        small_font = QFont(self.font())
+        small_font.setPointSizeF(8.4)
+        painter.setFont(small_font)
         for index, (x, y, item) in enumerate(points):
             if index % 3 == 0 or index == len(points) - 1:
                 painter.setPen(QColor(TEXT_SECONDARY))
                 painter.drawText(
-                    QRectF(x - 24, chart.bottom() + 12, 48, 20),
+                    QRectF(x - 24, chart.bottom() + 13, 48, 20),
                     Qt.AlignmentFlag.AlignCenter,
                     item["label"][:2],
                 )
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(0, 206, 201) if peak and peak[2] == item else QColor(108, 92, 231))
-            painter.drawEllipse(QRectF(x - 4, y - 4, 8, 8))
 
-        if peak:
+        for x, y, item in points:
+            if item is peak[2]:
+                halo = QColor(45, 212, 191)
+                halo.setAlpha(46)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(halo)
+                painter.drawEllipse(QRectF(x - 10, y - 10, 20, 20))
+                painter.setBrush(QColor(ACCENT_SECONDARY))
+                painter.drawEllipse(QRectF(x - 4.5, y - 4.5, 9, 9))
+                painter.setBrush(QColor(255, 255, 255))
+                painter.drawEllipse(QRectF(x - 1.8, y - 1.8, 3.6, 3.6))
+
+        if peak[2]["seconds"] > 0:
+            value_font = QFont(self.font())
+            value_font.setPointSizeF(9.0)
+            value_font.setWeight(QFont.Weight.DemiBold)
+            painter.setFont(value_font)
             painter.setPen(QColor(TEXT_PRIMARY))
-            peak_label_rect = QRectF(peak[0] - 50, peak[1] - 26, 100, 18)
+            label_top = peak[1] - 28
+            if label_top < chart.top() + 2:
+                label_top = peak[1] + 14
+            peak_label_rect = QRectF(peak[0] - 50, label_top, 100, 18)
             painter.drawText(peak_label_rect, Qt.AlignmentFlag.AlignCenter, compact_duration(peak[2]["seconds"]))
 
 
-class MetricCard(QFrame):
+class MetricCard(GlassFrame):
     def __init__(self, title: str, parent=None) -> None:
-        super().__init__(parent)
+        super().__init__(parent, radius=16, intensity=0.72)
         self.setObjectName("metricCard")
         self.setMinimumHeight(118)
         layout = QVBoxLayout(self)
@@ -708,31 +783,6 @@ class AppUsageRow(QFrame):
         self.hot_label.setText("最热" if hot else "")
 
 
-class SessionRow(QFrame):
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        self.setObjectName("listCard")
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 14, 16, 14)
-        layout.setSpacing(4)
-        self.top_line = QLabel("--")
-        self.top_line.setObjectName("rowTitle")
-        self.detail_line = QLabel("--")
-        self.detail_line.setObjectName("mutedLabel")
-        self.detail_line.setWordWrap(True)
-        layout.addWidget(self.top_line)
-        layout.addWidget(self.detail_line)
-
-    def set_data(self, item: dict) -> None:
-        line = "{0} - {1}  {2}".format(
-            item["start"].strftime("%H:%M"),
-            item["end"].strftime("%H:%M"),
-            compact_duration(item["duration_seconds"]),
-        )
-        self.top_line.setText("{0}  |  {1}".format(line, item["category"]))
-        self.detail_line.setText(item["context"])
-
-
 class AchievementCard(QFrame):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -785,19 +835,22 @@ class AchievementCard(QFrame):
         self.desc_label.setText(item["description"])
         accent = item.get("accent", ACCENT_PRIMARY)
         self.group_label.setText(item.get("group", ""))
+        badge_color = QColor(accent)
+        badge_color.setAlpha(46)
         self.group_label.setStyleSheet(
             "QLabel#achievementGroup {{"
-            "background: {0};"
-            "border-radius: 10px;"
-            "padding: 3px 10px;"
-            "color: #F0F4FF;"
-            "}}".format(QColor(accent).name())
+            "background: rgba({0},{1},{2},{3});"
+            "border: 1px solid rgba({0},{1},{2},90);"
+            "border-radius: 7px;"
+            "padding: 3px 9px;"
+            "color: #E9EBF3;"
+            "}}".format(badge_color.red(), badge_color.green(), badge_color.blue(), badge_color.alpha())
         )
         self.progress_label.setText(item.get("progress_text", ""))
         self.progress.setValue(int(progress_ratio * 1000))
         self.progress.setStyleSheet(
             "QProgressBar {{"
-            "background: rgba(255,255,255,0.06);"
+            "background: rgba(255,255,255,0.055);"
             "border: none;"
             "border-radius: 4px;"
             "}}"
@@ -809,21 +862,22 @@ class AchievementCard(QFrame):
             "}}"
         )
         if unlocked:
+            highlight = QColor(accent)
+            highlight.setAlpha(120)
             style = (
-                "QFrame#achievementCard {"
-                "background: rgba(255,255,255,0.08);"
-                "border: 1px solid "
-                + accent
-                + ";"
-                "border-radius: 18px;"
-                "}"
+                "QFrame#achievementCard {{"
+                "background: qlineargradient(x1:0, y1:0, x2:1, y2:1,"
+                "stop:0 rgba(255,255,255,0.065), stop:1 rgba(255,255,255,0.025));"
+                "border: 1px solid rgba({0},{1},{2},{3});"
+                "border-radius: 14px;"
+                "}}".format(highlight.red(), highlight.green(), highlight.blue(), highlight.alpha())
             )
         else:
             style = (
                 "QFrame#achievementCard {"
-                "background: rgba(255,255,255,0.03);"
-                "border: 1px solid rgba(255,255,255,0.08);"
-                "border-radius: 18px;"
+                "background: rgba(255,255,255,0.024);"
+                "border: 1px solid rgba(255,255,255,0.06);"
+                "border-radius: 14px;"
                 "}"
             )
         self.setStyleSheet(style)
@@ -857,25 +911,24 @@ class InsightProgressRow(QFrame):
         super().__init__(parent)
         self.setObjectName("listCard")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 14, 16, 14)
-        layout.setSpacing(8)
+        layout.setContentsMargins(16, 12, 16, 12)
+        layout.setSpacing(6)
 
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(8)
         self.title_label = QLabel("--")
         self.title_label.setObjectName("rowTitle")
-        self.value_label = QLabel("--")
-        self.value_label.setObjectName("rowValue")
+        self.score_label = QLabel("--")
+        self.score_label.setObjectName("rowValue")
         header.addWidget(self.title_label)
         header.addStretch(1)
-        header.addWidget(self.value_label)
+        header.addWidget(self.score_label)
         layout.addLayout(header)
 
-        self.detail_label = QLabel("--")
-        self.detail_label.setObjectName("mutedLabel")
-        self.detail_label.setWordWrap(True)
-        layout.addWidget(self.detail_label)
+        self.value_label = QLabel("--")
+        self.value_label.setObjectName("mutedLabel")
+        layout.addWidget(self.value_label)
 
         self.progress = QProgressBar()
         self.progress.setRange(0, 1000)
@@ -884,16 +937,23 @@ class InsightProgressRow(QFrame):
         layout.addWidget(self.progress)
 
     def set_data(self, item: dict) -> None:
-        self.title_label.setText(item.get("label", "--"))
         score = int(item.get("score", 0))
         max_score = int(item.get("max_score", 0))
-        self.value_label.setText("{0}/{1}".format(score, max_score))
-        self.detail_label.setText("{0} · {1}".format(item.get("value", "--"), item.get("detail", "")))
+        self.title_label.setText(str(item.get("label", "--")))
+        self.score_label.setText("{0}/{1} 分".format(score, max_score))
+        self.value_label.setText(str(item.get("value", "--")))
         self.progress.setValue(int(float(item.get("progress_ratio", 0.0)) * 1000))
 
 
 class RuleCategoryEditor(QFrame):
-    def __init__(self, category: str, accent: str, on_changed: Callable[[], None], parent=None) -> None:
+    def __init__(
+        self,
+        category: str,
+        accent: str,
+        on_changed: Callable[[], None],
+        parent=None,
+        placeholder: str = "输入域名关键词，例如 github.com",
+    ) -> None:
         super().__init__(parent)
         self.category = category
         self.accent = accent
@@ -903,10 +963,10 @@ class RuleCategoryEditor(QFrame):
         self.setObjectName("ruleCard")
         self.setStyleSheet(
             "QFrame#ruleCard {{"
-            "background: rgba(255,255,255,0.035);"
-            "border: 1px solid rgba(255,255,255,0.08);"
-            "border-left: 4px solid {0};"
-            "border-radius: 18px;"
+            "background: rgba(255,255,255,0.028);"
+            "border: 1px solid rgba(255,255,255,0.065);"
+            "border-left: 3px solid {0};"
+            "border-radius: 14px;"
             "}}".format(accent)
         )
 
@@ -934,7 +994,7 @@ class RuleCategoryEditor(QFrame):
         input_row.setContentsMargins(0, 0, 0, 0)
         input_row.setSpacing(8)
         self.input = QLineEdit()
-        self.input.setPlaceholderText("输入域名关键词，例如 github.com")
+        self.input.setPlaceholderText(placeholder)
         self.input.returnPressed.connect(self.add_from_input)
         self.add_button = QPushButton("添加")
         self.add_button.setObjectName("secondaryButton")
@@ -1038,248 +1098,349 @@ class NotificationToast(QFrame):
 
 def build_stylesheet() -> str:
     return """
-    QMainWindow, QWidget#rootWindow {
-        background: #0B0E14;
-        color: #F0F4FF;
-        font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC";
+    QMainWindow {
+        background: #07080C;
+        color: #ECEEF6;
+        font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC";
+        font-size: 13px;
+    }
+    QWidget#rootWindow {
+        background: transparent;
     }
     QWidget#contentShell {
         background: transparent;
     }
-    QFrame#sidebar {
-        background: rgba(255,255,255,0.04);
-        border: 1px solid rgba(255,255,255,0.08);
-        border-radius: 28px;
-    }
-    QLabel#brandCode {
-        color: #00CEC9;
-        font-size: 12px;
-        letter-spacing: 2px;
-    }
     QLabel#brandTitle {
-        font-size: 22px;
+        color: #F4F5FA;
+        font-size: 15px;
+        font-weight: 600;
+    }
+    QLabel#navCaption {
+        color: #5E6377;
+        font-size: 10px;
         font-weight: 700;
+        padding-left: 6px;
     }
     QPushButton[nav="true"] {
         background: transparent;
-        color: #8892B0;
         border: 1px solid transparent;
-        border-radius: 18px;
-        padding: 14px 12px;
+        border-radius: 11px;
+        padding: 0 14px;
         text-align: left;
+        color: #868CA1;
         font-size: 13px;
         font-weight: 600;
     }
     QPushButton[nav="true"]:hover {
-        background: rgba(255,255,255,0.05);
-        color: #F0F4FF;
+        background: rgba(255,255,255,0.045);
+        color: #E8EAF2;
     }
     QPushButton[nav="true"]:checked {
-        background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 rgba(108,92,231,0.72), stop:1 rgba(0,206,201,0.48));
-        color: #F0F4FF;
-        border: 1px solid rgba(255,255,255,0.12);
+        background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+            stop:0 rgba(124,108,246,0.22), stop:1 rgba(45,212,191,0.08));
+        border: 1px solid rgba(124,108,246,0.34);
+        border-left: 2px solid rgba(140,126,255,0.95);
+        color: #FFFFFF;
     }
     QLabel#pageTitle {
-        font-size: 30px;
-        font-weight: 700;
+        color: #F7F8FC;
+        font-size: 28px;
+        font-weight: 600;
     }
     QLabel#pageSubtitle,
     QLabel#mutedLabel,
     QLabel#cardSubtitle {
-        color: #8892B0;
+        color: #868CA1;
         font-size: 12px;
     }
     QLabel#cardSubtitle {
         padding-top: 1px;
-        padding-bottom: 3px;
+        padding-bottom: 2px;
     }
     QLabel#sectionTitle {
-        font-size: 17px;
-        font-weight: 650;
-    }
-    QLabel#eyebrowLabel {
-        color: #8892B0;
-        text-transform: uppercase;
-        letter-spacing: 1px;
-        font-size: 11px;
+        color: #F2F3F9;
+        font-size: 15px;
         font-weight: 600;
     }
-    QFrame#glassCard {
-        background: rgba(255,255,255,0.05);
-        border: 1px solid rgba(255,255,255,0.10);
-        border-radius: 24px;
-    }
-    QFrame#metricCard {
-        background: rgba(255,255,255,0.035);
-        border: 1px solid rgba(255,255,255,0.08);
-        border-radius: 18px;
-    }
-    QLabel#metricValue {
-        font-size: 24px;
+    QLabel#eyebrowLabel {
+        color: #6C7186;
+        font-size: 10px;
         font-weight: 700;
     }
+    QLabel#metricValue {
+        color: #F6F7FC;
+        font-size: 24px;
+        font-weight: 600;
+    }
+    QLabel#heroValue {
+        color: #F6F7FC;
+        font-size: 40px;
+        font-weight: 600;
+    }
     QLabel#metricDetail {
-        color: #8892B0;
-        font-size: 12px;
-        line-height: 1.3em;
+        color: #7C8296;
+        font-size: 11px;
     }
     QLabel#rowTitle {
+        color: #E9EBF3;
         font-size: 13px;
-        font-weight: 650;
+        font-weight: 600;
     }
     QLabel#rowValue {
+        color: #F2F3F9;
         font-size: 13px;
-        font-weight: 650;
+        font-weight: 600;
     }
     QLabel#achievementGroup {
-        font-size: 11px;
+        color: #FFFFFF;
+        font-size: 10px;
         font-weight: 700;
     }
     QLabel#achievementProgressLabel {
-        color: #8892B0;
-        font-size: 12px;
+        color: #868CA1;
+        font-size: 11px;
     }
     QFrame#listCard {
-        background: rgba(255,255,255,0.03);
-        border: 1px solid rgba(255,255,255,0.06);
-        border-radius: 18px;
+        background: rgba(255,255,255,0.026);
+        border: 1px solid rgba(255,255,255,0.05);
+        border-radius: 14px;
     }
     QLabel#miniBadge {
-        background: qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(108,92,231,0.9),stop:1 rgba(0,206,201,0.9));
-        color: #F0F4FF;
-        border-radius: 18px;
-        font-size: 14px;
+        background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+            stop:0 rgba(124,108,246,0.92), stop:1 rgba(45,212,191,0.82));
+        color: #FFFFFF;
+        border: 1px solid rgba(255,255,255,0.12);
+        border-radius: 12px;
+        font-size: 12px;
         font-weight: 700;
     }
     QLabel#hotBadge {
-        color: #F59E0B;
-        font-size: 10px;
+        color: #F5A524;
+        font-size: 9px;
         font-weight: 700;
-        letter-spacing: 1px;
     }
     QPushButton {
-        background: rgba(255,255,255,0.06);
-        border: 1px solid rgba(255,255,255,0.10);
-        border-radius: 16px;
-        padding: 10px 16px;
-        color: #F0F4FF;
+        background: rgba(255,255,255,0.055);
+        border: 1px solid rgba(255,255,255,0.09);
+        border-radius: 11px;
+        padding: 9px 16px;
+        color: #ECEEF6;
+        font-size: 12px;
         font-weight: 600;
     }
     QPushButton:hover {
-        background: rgba(255,255,255,0.10);
+        background: rgba(255,255,255,0.085);
+        border: 1px solid rgba(255,255,255,0.14);
+    }
+    QPushButton:pressed {
+        background: rgba(255,255,255,0.04);
+    }
+    QPushButton:disabled {
+        color: #4E5364;
+        background: rgba(255,255,255,0.02);
+        border: 1px solid rgba(255,255,255,0.05);
     }
     QPushButton#primaryButton {
-        background: qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(108,92,231,0.95),stop:1 rgba(0,206,201,0.85));
+        background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #7C6CF6, stop:1 #5E8BF7);
         border: 1px solid rgba(255,255,255,0.16);
+        color: #FFFFFF;
+    }
+    QPushButton#primaryButton:hover {
+        background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #8B7CFF, stop:1 #6E97FF);
+    }
+    QPushButton#primaryButton:pressed {
+        background: #6A5BE0;
     }
     QPushButton#dangerButton {
-        background: rgba(248,113,113,0.12);
-        border: 1px solid rgba(248,113,113,0.34);
+        background: rgba(241,106,106,0.10);
+        border: 1px solid rgba(241,106,106,0.30);
+        color: #FFB4B4;
+    }
+    QPushButton#dangerButton:hover {
+        background: rgba(241,106,106,0.18);
+        border: 1px solid rgba(241,106,106,0.44);
     }
     QPushButton#secondaryButton {
         background: rgba(255,255,255,0.04);
-        border: 1px solid rgba(255,255,255,0.10);
-        padding: 8px 14px;
+        border: 1px solid rgba(255,255,255,0.08);
+        padding: 7px 13px;
     }
     QPushButton[settingChoice="true"] {
-        min-height: 72px;
+        min-height: 40px;
         text-align: left;
-        padding: 14px 16px;
-        background: rgba(255,255,255,0.035);
-        border: 1px solid rgba(255,255,255,0.08);
+        padding: 10px 16px;
+        border-radius: 14px;
     }
     QPushButton[settingChoice="true"]:checked {
-        background: qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(108,92,231,0.40),stop:1 rgba(0,206,201,0.26));
-        border: 1px solid rgba(255,255,255,0.18);
+        background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+            stop:0 rgba(124,108,246,0.26), stop:1 rgba(45,212,191,0.10));
+        border: 1px solid rgba(124,108,246,0.42);
     }
     QPushButton[chartTab="true"] {
-        min-width: 112px;
+        min-width: 92px;
+        padding: 6px 14px;
+        border-radius: 9px;
+        font-size: 11px;
+        color: #868CA1;
     }
     QPushButton[chartTab="true"]:checked {
-        background: rgba(255,255,255,0.12);
-        border: 1px solid rgba(255,255,255,0.14);
+        background: rgba(124,108,246,0.18);
+        border: 1px solid rgba(124,108,246,0.40);
+        color: #FFFFFF;
     }
-    QPlainTextEdit, QComboBox, QScrollArea {
-        background: rgba(255,255,255,0.03);
-        border: 1px solid rgba(255,255,255,0.09);
-        border-radius: 16px;
-        color: #F0F4FF;
+    QPlainTextEdit, QComboBox, QLineEdit {
+        background: rgba(255,255,255,0.032);
+        border: 1px solid rgba(255,255,255,0.08);
+        border-radius: 10px;
+        color: #ECEEF6;
+        font-size: 12px;
+        selection-background-color: rgba(124,108,246,0.45);
+        selection-color: #FFFFFF;
     }
     QLineEdit {
-        background: rgba(255,255,255,0.03);
-        border: 1px solid rgba(255,255,255,0.09);
-        border-radius: 14px;
-        color: #F0F4FF;
-        padding: 10px 12px;
+        padding: 8px 12px;
     }
     QPlainTextEdit {
         padding: 12px;
-        selection-background-color: rgba(108,92,231,0.55);
     }
     QComboBox {
-        padding: 8px 12px;
+        padding: 7px 12px;
         min-height: 18px;
     }
+    QComboBox:hover, QLineEdit:hover, QPlainTextEdit:hover {
+        border: 1px solid rgba(255,255,255,0.14);
+    }
+    QComboBox:focus, QLineEdit:focus, QPlainTextEdit:focus {
+        border: 1px solid rgba(124,108,246,0.55);
+        background: rgba(255,255,255,0.045);
+    }
+    QComboBox::drop-down {
+        border: none;
+        width: 24px;
+    }
     QComboBox QAbstractItemView {
-        background: #101623;
-        color: #F0F4FF;
+        background: #12141C;
+        color: #ECEEF6;
         border: 1px solid rgba(255,255,255,0.10);
-        selection-background-color: rgba(108,92,231,0.55);
+        border-radius: 10px;
+        padding: 6px;
+        selection-background-color: rgba(124,108,246,0.35);
+        outline: none;
     }
     QProgressBar {
-        background: rgba(255,255,255,0.06);
+        background: rgba(255,255,255,0.055);
         border: none;
-        border-radius: 5px;
+        border-radius: 4px;
     }
     QProgressBar::chunk {
-        background: qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 rgba(108,92,231,0.95),stop:1 rgba(0,206,201,0.85));
-        border-radius: 5px;
+        background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #7C6CF6, stop:1 #2DD4BF);
+        border-radius: 4px;
     }
-    QScrollArea {
-        border: none;
-        background: transparent;
-    }
-    QScrollArea#pageScroll {
+    QScrollArea, QScrollArea#pageScroll {
         border: none;
         background: transparent;
     }
     QWidget#pageCanvas {
         background: transparent;
     }
+    QScrollBar:vertical {
+        background: transparent;
+        width: 10px;
+        margin: 2px;
+    }
+    QScrollBar::handle:vertical {
+        background: rgba(255,255,255,0.12);
+        border-radius: 4px;
+        min-height: 36px;
+    }
+    QScrollBar::handle:vertical:hover {
+        background: rgba(255,255,255,0.22);
+    }
+    QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+        height: 0;
+        background: transparent;
+    }
+    QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+        background: transparent;
+    }
+    QScrollBar:horizontal {
+        background: transparent;
+        height: 10px;
+        margin: 2px;
+    }
+    QScrollBar::handle:horizontal {
+        background: rgba(255,255,255,0.12);
+        border-radius: 4px;
+        min-width: 36px;
+    }
+    QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
+        width: 0;
+        background: transparent;
+    }
+    QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
+        background: transparent;
+    }
     QFrame#tokenChip {
-        background: rgba(255,255,255,0.05);
-        border: 1px solid rgba(255,255,255,0.09);
-        border-radius: 14px;
+        background: rgba(255,255,255,0.045);
+        border: 1px solid rgba(255,255,255,0.07);
+        border-radius: 10px;
     }
     QLabel#tokenText {
-        font-size: 12px;
+        color: #C9CDDB;
+        font-size: 11px;
         font-weight: 600;
     }
     QToolButton#tokenRemove {
-        background: rgba(255,255,255,0.06);
+        background: rgba(255,255,255,0.05);
         border: none;
-        border-radius: 9px;
-        color: #F0F4FF;
-        min-width: 18px;
-        max-width: 18px;
-        min-height: 18px;
-        max-height: 18px;
+        border-radius: 7px;
+        color: #A2A7B8;
+        min-width: 17px;
+        max-width: 17px;
+        min-height: 17px;
+        max-height: 17px;
+        font-size: 12px;
     }
     QToolButton#tokenRemove:hover {
-        background: rgba(248,113,113,0.28);
+        background: rgba(241,106,106,0.24);
+        color: #FFB4B4;
+    }
+    QFrame#vDivider {
+        background: rgba(255,255,255,0.08);
+        border: none;
     }
     QFrame#toastCard {
-        background: rgba(16,22,35,0.96);
-        border: 1px solid rgba(74,222,128,0.28);
-        border-radius: 14px;
+        background: #14161F;
+        border: 1px solid rgba(52,211,153,0.28);
+        border-radius: 12px;
     }
     QLabel#toastText {
-        color: #F0F4FF;
+        color: #ECEEF6;
         font-size: 12px;
         font-weight: 600;
     }
+    QToolTip {
+        background: #14161F;
+        color: #ECEEF6;
+        border: 1px solid rgba(255,255,255,0.10);
+        border-radius: 8px;
+        padding: 6px 9px;
+        font-size: 11px;
+    }
+    QDialog {
+        background: #0A0B11;
+    }
     QMessageBox {
-        background: #101623;
+        background: #101219;
+    }
+    QMessageBox QLabel {
+        color: #ECEEF6;
+        font-size: 13px;
+    }
+    QCheckBox {
+        color: #C9CDDB;
+        font-size: 12px;
+        spacing: 8px;
     }
     """
 
@@ -1291,6 +1452,7 @@ class ConsentDialog(QDialog):
         self.setModal(True)
         self.resize(540, 320)
         self.setStyleSheet(build_stylesheet())
+        self.setWindowIcon(build_app_icon())
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(28, 28, 28, 24)
@@ -1306,8 +1468,7 @@ class ConsentDialog(QDialog):
         layout.addWidget(title)
 
         intro = QLabel(
-            "ActiveTrace Lite 会监控前台应用、汇总本地活跃时长，并在你自行安装浏览器扩展后接收网页域名。"
-            "它不会记录按键、密码或任何隐藏浏览器数据。"
+            "仅在你的设备上记录前台应用、窗口标题和浏览器域名，不上传任何数据，也不记录按键。"
         )
         intro.setObjectName("mutedLabel")
         intro.setWordWrap(True)
@@ -1324,10 +1485,17 @@ class ConsentDialog(QDialog):
         self.accept_button.setText("同意并继续")
         self.accept_button.setEnabled(False)
         self.accept_button.setObjectName("primaryButton")
+        cancel_button = buttons.button(QDialogButtonBox.StandardButton.Cancel)
+        if cancel_button is not None:
+            cancel_button.setText("取消")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addStretch(1)
         layout.addWidget(buttons)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        apply_dark_title_bar(self)
 
     def _update_accept_state(self) -> None:
         self.accept_button.setEnabled(self.confirm_box.isChecked())
@@ -1337,7 +1505,7 @@ class DashboardWindow(QMainWindow):
     def __init__(
         self,
         settings: Dict[str, object],
-        on_save_settings: Callable[[int, Dict[str, list]], None],
+        on_save_settings: Callable[[Dict[str, object]], None],
         on_export_markdown: Callable[[], str],
         on_export_html: Callable[[], str],
         on_toggle_monitoring: Callable[[], bool],
@@ -1352,6 +1520,9 @@ class DashboardWindow(QMainWindow):
         self._on_delete_data = on_delete_data
         self._last_saved_rules = dict(settings["classification_rules"])
         self._last_saved_retention = int(settings["retention_days"])
+        self._last_saved_exclusions = list(settings.get("excluded_patterns", []) or [])
+        self._last_saved_idle = int(settings.get("idle_threshold_seconds", 120) or 0)
+        self._bridge_token = str(settings.get("bridge_token", "") or "")
         self._settings_dirty = False
         self._force_settings_sync = True
         self._unlocked_achievements = set()
@@ -1362,11 +1533,23 @@ class DashboardWindow(QMainWindow):
         self._advanced_json_visible = False
 
         self.setWindowTitle("ActiveTrace Lite")
-        self.resize(1440, 920)
         self.setMinimumSize(1024, 720)
+        available = None
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            available = screen.availableGeometry()
+        target_width, target_height = 1440, 920
+        if available is not None:
+            target_width = min(target_width, max(1024, available.width() - 32))
+            target_height = min(target_height, max(720, available.height() - 32))
+        self.resize(target_width, target_height)
+        if available is not None:
+            frame = self.frameGeometry()
+            frame.moveCenter(available.center())
+            self.move(frame.topLeft())
         self.setStyleSheet(build_stylesheet())
 
-        root = QWidget()
+        root = AuroraRoot()
         root.setObjectName("rootWindow")
         self.setCentralWidget(root)
         shell = QHBoxLayout(root)
@@ -1377,12 +1560,20 @@ class DashboardWindow(QMainWindow):
         shell.addWidget(self._build_content_shell(), 1)
 
         self.toast = NotificationToast(root)
+        self.setWindowIcon(build_app_icon())
+        self._dark_title_bar_applied = False
 
         self._set_retention_combo_value(self.quick_retention_combo, self._last_saved_retention)
         self._set_retention_combo_value(self.retention_combo, self._last_saved_retention)
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if not self._dark_title_bar_applied:
+            self._dark_title_bar_applied = True
+            apply_dark_title_bar(self)
+
     def _build_sidebar(self) -> QWidget:
-        sidebar = QFrame()
+        sidebar = GlassFrame(radius=22, intensity=1.1)
         self.sidebar = sidebar
         sidebar.setObjectName("sidebar")
         sidebar.setFixedWidth(180)
@@ -1390,48 +1581,34 @@ class DashboardWindow(QMainWindow):
         layout.setContentsMargins(18, 22, 18, 22)
         layout.setSpacing(12)
 
-        brand_code = QLabel("ATL")
-        brand_code.setObjectName("brandCode")
+        layout.addWidget(LogoMark(36))
+        layout.addSpacing(10)
         brand_title = QLabel("ActiveTrace Lite")
         brand_title.setObjectName("brandTitle")
-        brand_subtitle = QLabel("本地个人活跃度分析")
-        brand_subtitle.setObjectName("mutedLabel")
-        brand_subtitle.setWordWrap(True)
-        layout.addWidget(brand_code)
         layout.addWidget(brand_title)
-        layout.addWidget(brand_subtitle)
-        layout.addSpacing(12)
+        layout.addSpacing(22)
 
         self.nav_buttons = []
         self.page_titles = {
-            "dashboard": ("总览", "实时查看专注状态、应用使用和导出操作。"),
-            "daily": ("今日", "查看今天的活跃曲线、评分区块和专注时段。"),
-            "weekly": ("本周", "查看最近七天趋势、总时长和评分稳定性。"),
-            "achievements": ("成就", "根据近期专注模式自动解锁里程碑。"),
-            "settings": ("设置", "管理分类规则、保留周期和本地数据。"),
+            "dashboard": "总览",
+            "daily": "今日",
+            "weekly": "本周",
+            "achievements": "成就",
+            "settings": "设置",
         }
-        for index, (key, code, label) in enumerate(
-            [
-                ("dashboard", "总", "总览"),
-                ("daily", "日", "今日"),
-                ("weekly", "周", "本周"),
-                ("achievements", "成", "成就"),
-                ("settings", "设", "设置"),
-            ]
-        ):
-            button = QPushButton("{0}\n{1}".format(code, label))
+        for index, label in enumerate(["总览", "今日", "本周", "成就", "设置"]):
+            button = QPushButton(label)
             button.setProperty("nav", True)
             button.setCheckable(True)
             button.clicked.connect(lambda checked=False, page_index=index: self.switch_page(page_index))
             button.setCursor(Qt.CursorShape.PointingHandCursor)
-            button.setMinimumHeight(62)
+            button.setMinimumHeight(44)
             layout.addWidget(button)
             self.nav_buttons.append(button)
 
         layout.addStretch(1)
-        privacy = QLabel("仅本地存储，不记录按键。浏览器域名需通过你自行安装的扩展提供。")
+        privacy = QLabel("仅本地存储")
         privacy.setObjectName("mutedLabel")
-        privacy.setWordWrap(True)
         layout.addWidget(privacy)
         return sidebar
 
@@ -1443,16 +1620,16 @@ class DashboardWindow(QMainWindow):
         layout.setSpacing(16)
 
         header = QWidget()
-        header_layout = QVBoxLayout(header)
+        header_layout = QHBoxLayout(header)
         header_layout.setContentsMargins(10, 0, 10, 0)
-        header_layout.setSpacing(4)
+        header_layout.setSpacing(12)
         self.page_title_label = QLabel("总览")
         self.page_title_label.setObjectName("pageTitle")
-        self.page_subtitle_label = QLabel("")
-        self.page_subtitle_label.setObjectName("pageSubtitle")
-        self.page_subtitle_label.setWordWrap(True)
+        self.global_status_label = QLabel("统计中")
+        self.global_status_label.setObjectName("mutedLabel")
         header_layout.addWidget(self.page_title_label)
-        header_layout.addWidget(self.page_subtitle_label)
+        header_layout.addStretch(1)
+        header_layout.addWidget(self.global_status_label)
         layout.addWidget(header)
 
         self.page_stack = QStackedWidget()
@@ -1482,100 +1659,54 @@ class DashboardWindow(QMainWindow):
         page = QWidget()
         page.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(0, 0, 0, 8)
         layout.setSpacing(16)
 
-        hero = QFrame()
-        hero.setObjectName("glassCard")
-        self.hero_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, hero)
-        self.hero_layout.setContentsMargins(24, 24, 24, 24)
-        self.hero_layout.setSpacing(20)
+        self.dashboard_top_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.dashboard_top_layout.setSpacing(16)
 
-        left = QWidget()
-        self.hero_active_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, left)
-        self.hero_active_layout.setContentsMargins(0, 0, 0, 0)
-        self.hero_active_layout.setSpacing(18)
-        self.active_app_badge = AppBadgeWidget()
-        self.hero_active_layout.addWidget(self.active_app_badge, 0, Qt.AlignmentFlag.AlignTop)
+        duration_card = GlassFrame(radius=22, tint=ACCENT_PRIMARY, intensity=0.9)
+        duration_card.setObjectName("heroCard")
+        duration_layout = QVBoxLayout(duration_card)
+        duration_layout.setContentsMargins(30, 26, 30, 26)
+        duration_layout.setSpacing(8)
+        duration_eyebrow = QLabel("今日总时长")
+        duration_eyebrow.setObjectName("eyebrowLabel")
+        self.total_time_label = QLabel("00分 00秒")
+        self.total_time_label.setObjectName("heroValue")
+        self.total_time_detail = QLabel("暂无记录")
+        self.total_time_detail.setObjectName("mutedLabel")
+        duration_layout.addWidget(duration_eyebrow)
+        duration_layout.addWidget(self.total_time_label)
+        duration_layout.addStretch(1)
+        duration_layout.addWidget(self.total_time_detail)
+        self.dashboard_top_layout.addWidget(duration_card, 3)
 
-        active_text = QWidget()
-        active_text_layout = QVBoxLayout(active_text)
-        active_text_layout.setContentsMargins(0, 0, 0, 0)
-        active_text_layout.setSpacing(6)
-        hero_eyebrow = QLabel("当前活跃")
-        hero_eyebrow.setObjectName("eyebrowLabel")
-        self.window_title_label = MarqueeLabel()
-        self.current_context_label = QLabel("等待首个采样")
-        self.current_context_label.setObjectName("mutedLabel")
-        self.current_context_label.setWordWrap(True)
-        active_text_layout.addWidget(hero_eyebrow)
-        active_text_layout.addWidget(self.window_title_label)
-        active_text_layout.addWidget(self.current_context_label)
-        self.hero_active_layout.addWidget(active_text, 1)
-        self.hero_layout.addWidget(left, 2)
-
-        self.total_time_metric = MetricCard("今日总时长")
-        self.focus_streak_metric = MetricCard("最长专注")
-        self.average_score_metric = MetricCard("平均评分")
-        metric_column = QGridLayout()
-        metric_column.setSpacing(12)
-        metric_column.addWidget(self.total_time_metric, 0, 0)
-        metric_column.addWidget(self.focus_streak_metric, 0, 1)
-        metric_column.addWidget(self.average_score_metric, 1, 0, 1, 2)
-        metric_holder = QWidget()
-        metric_holder.setLayout(metric_column)
-        self.hero_layout.addWidget(metric_holder, 2)
-
-        right = QWidget()
-        self.hero_status_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, right)
-        self.hero_status_layout.setContentsMargins(0, 0, 0, 0)
-        self.hero_status_layout.setSpacing(18)
-
-        status_text = QWidget()
-        self.hero_status_text_layout = QVBoxLayout(status_text)
-        self.hero_status_text_layout.setContentsMargins(0, 0, 0, 0)
-        self.hero_status_text_layout.setSpacing(12)
-
-        status_header = QWidget()
-        status_layout = QHBoxLayout(status_header)
-        status_layout.setContentsMargins(0, 0, 0, 0)
-        status_layout.setSpacing(8)
-        self.status_dot = StatusDot()
-        self.status_text_label = QLabel("正在统计")
-        self.status_text_label.setObjectName("rowTitle")
-        status_layout.addWidget(self.status_dot)
-        status_layout.addWidget(self.status_text_label)
-        status_layout.addStretch(1)
-        self.hero_status_text_layout.addWidget(status_header)
-
-        self.status_detail_label = QLabel("浏览器伴侣与本地追踪已就绪。")
-        self.status_detail_label.setObjectName("mutedLabel")
-        self.status_detail_label.setWordWrap(True)
-        self.status_detail_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        self.hero_status_text_layout.addWidget(self.status_detail_label)
-        self.hero_score_reason_label = QLabel("活跃度解释会在采样后出现。")
-        self.hero_score_reason_label.setObjectName("rowTitle")
-        self.hero_score_reason_label.setWordWrap(True)
-        self.hero_status_text_layout.addWidget(self.hero_score_reason_label)
-        self.hero_status_text_layout.addStretch(1)
-        self.hero_status_layout.addWidget(status_text, 1)
-
-        ring_holder = QWidget()
-        ring_layout = QVBoxLayout(ring_holder)
-        ring_layout.setContentsMargins(0, 0, 0, 0)
-        ring_layout.setSpacing(8)
+        score_card = GlassFrame(radius=22, tint=ACCENT_SECONDARY, intensity=0.55)
+        score_card.setObjectName("glassCard")
+        score_layout = QHBoxLayout(score_card)
+        score_layout.setContentsMargins(24, 22, 24, 22)
+        score_layout.setSpacing(22)
         self.score_ring = ScoreRingWidget()
-        ring_layout.addWidget(self.score_ring, 0, Qt.AlignmentFlag.AlignCenter)
-        self.score_ring_caption = QLabel("当前活跃度")
-        self.score_ring_caption.setObjectName("mutedLabel")
-        self.score_ring_caption.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-        ring_layout.addWidget(self.score_ring_caption)
-        self.hero_status_layout.addWidget(ring_holder, 0, Qt.AlignmentFlag.AlignTop)
-        self.hero_layout.addWidget(right, 1)
+        score_layout.addWidget(self.score_ring, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        layout.addWidget(hero)
+        score_text = QWidget()
+        score_text_layout = QVBoxLayout(score_text)
+        score_text_layout.setContentsMargins(0, 0, 0, 0)
+        score_text_layout.setSpacing(8)
+        score_eyebrow = QLabel("最近评分")
+        score_eyebrow.setObjectName("eyebrowLabel")
+        self.score_average_label = QLabel("平均 --/100")
+        self.score_average_label.setObjectName("metricValue")
+        score_text_layout.addWidget(score_eyebrow)
+        score_text_layout.addWidget(self.score_average_label)
+        score_text_layout.addStretch(1)
+        score_layout.addWidget(score_text, 1)
+        self.dashboard_top_layout.addWidget(score_card, 2)
 
-        chart_card = make_card("活跃时间线", "可切换最近 7 天与今日曲线视图。")
+        layout.addLayout(self.dashboard_top_layout)
+
+        chart_card = make_card("活跃时间线")
         chart_layout = chart_card.layout()
         chart_header = QWidget()
         self.chart_header_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, chart_header)
@@ -1597,59 +1728,48 @@ class DashboardWindow(QMainWindow):
         self.hourly_line_chart = LineChartWidget()
         self.chart_stack.addWidget(self.weekly_bar_chart)
         self.chart_stack.addWidget(self.hourly_line_chart)
+        self.chart_stack.setMaximumHeight(240)
         chart_layout.addWidget(self.chart_stack)
-        self.peak_hour_hint = QLabel("采样更多后会显示高效时段。")
+        self.peak_hour_hint = QLabel("—")
         self.peak_hour_hint.setObjectName("mutedLabel")
         chart_layout.addWidget(self.peak_hour_hint)
         layout.addWidget(chart_card)
 
-        self.dashboard_bottom_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
-        self.dashboard_bottom_layout.setSpacing(16)
-
-        apps_card = make_card("Top 5 活跃应用", "按当天累计使用时长排序，帮助你看清时间主要花在了哪些应用上。")
-        apps_layout = apps_card.layout()
+        apps_card = make_card("Top 5 活跃应用")
         self.apps_list_layout = QVBoxLayout()
         self.apps_list_layout.setSpacing(10)
-        apps_layout.addLayout(self.apps_list_layout)
-        self.dashboard_bottom_layout.addWidget(apps_card, 3)
+        apps_card.layout().addLayout(self.apps_list_layout)
+        layout.addWidget(apps_card)
 
-        right_card = make_card("专注时段", "最近专注区块与成就预览。")
-        right_layout = right_card.layout()
-        self.sessions_layout = QVBoxLayout()
-        self.sessions_layout.setSpacing(10)
-        right_layout.addLayout(self.sessions_layout)
-        achievement_header = QLabel("成就预览")
-        achievement_header.setObjectName("sectionTitle")
-        right_layout.addWidget(achievement_header)
-        self.achievement_preview_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
-        self.achievement_preview_layout.setSpacing(10)
-        right_layout.addLayout(self.achievement_preview_layout)
-        self.dashboard_bottom_layout.addWidget(right_card, 2)
-        layout.addLayout(self.dashboard_bottom_layout)
-
-        actions_card = make_card("快捷操作", "导出报告、调整保留周期或暂停统计。")
-        actions_layout = actions_card.layout()
-        self.quick_actions_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
-        self.quick_actions_layout.setSpacing(12)
+        actions_card = make_card("快捷操作")
+        actions_row = QHBoxLayout()
+        actions_row.setSpacing(12)
         self.export_md_button = QPushButton("导出 Markdown")
         self.export_md_button.setObjectName("primaryButton")
         self.export_html_button = QPushButton("导出 HTML")
-        self.pause_button = QPushButton("暂停统计")
-        self.quick_retention_combo = self._build_retention_combo()
-        self.quick_retention_combo.currentIndexChanged.connect(self.apply_quick_retention)
         retention_label = QLabel("保留周期")
         retention_label.setObjectName("mutedLabel")
-        self.quick_actions_layout.addWidget(self.export_md_button)
-        self.quick_actions_layout.addWidget(self.export_html_button)
-        self.quick_actions_layout.addWidget(retention_label)
-        self.quick_actions_layout.addWidget(self.quick_retention_combo)
-        self.quick_actions_layout.addStretch(1)
-        self.quick_actions_layout.addWidget(self.pause_button)
+        self.quick_retention_combo = self._build_retention_combo()
+        self.quick_retention_combo.currentIndexChanged.connect(self.apply_quick_retention)
+        self.pause_button = QPushButton("暂停统计")
+        self.pause_button.setObjectName("secondaryButton")
+        self.pause_button.clicked.connect(self.toggle_monitoring)
+        actions_row.addWidget(self.export_md_button)
+        actions_row.addWidget(self.export_html_button)
+        actions_row.addStretch(1)
+        divider = QFrame()
+        divider.setObjectName("vDivider")
+        divider.setFixedSize(1, 22)
+        actions_row.addWidget(divider)
+        actions_row.addWidget(retention_label)
+        actions_row.addWidget(self.quick_retention_combo)
+        actions_row.addWidget(self.pause_button)
+        actions_card.layout().addLayout(actions_row)
+        layout.addWidget(actions_card)
+
         self.export_md_button.clicked.connect(self.export_markdown)
         self.export_html_button.clicked.connect(self.export_html)
-        self.pause_button.clicked.connect(self.toggle_monitoring)
-        actions_layout.addLayout(self.quick_actions_layout)
-        layout.addWidget(actions_card)
+
         layout.addStretch(1)
 
         self._switch_chart(0)
@@ -1672,30 +1792,31 @@ class DashboardWindow(QMainWindow):
         self.daily_metrics_layout.addWidget(self.daily_longest_metric)
         layout.addLayout(self.daily_metrics_layout)
 
-        hourly_card = make_card("今日时段曲线", "按全天 24 个时段展示今天的活跃量变化。")
+        hourly_card = make_card("今日时段曲线")
         hourly_card.layout().addWidget(self._wrap_scrollable_chart(self._create_daily_hourly_chart()))
         layout.addWidget(hourly_card)
 
         self.daily_summary_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         self.daily_summary_layout.setSpacing(16)
 
-        breakdown_card = make_card("活跃度拆解", "当前评分由覆盖率、连续专注和窗口切换共同决定。")
+        breakdown_card = make_card("最近 10 分钟评分")
         self.score_breakdown_layout = QVBoxLayout()
-        self.score_breakdown_layout.setSpacing(10)
+        self.score_breakdown_layout.setSpacing(12)
         breakdown_card.layout().addLayout(self.score_breakdown_layout)
-        self.daily_summary_layout.addWidget(breakdown_card, 2)
+        self.daily_summary_layout.addWidget(breakdown_card, 3)
 
-        score_card = make_card("最近评分区块", "最近 10 分钟活跃评分。")
-        self.score_chip_layout = QVBoxLayout()
-        self.score_chip_layout.setSpacing(10)
-        score_card.layout().addLayout(self.score_chip_layout)
-        self.daily_summary_layout.addWidget(score_card, 2)
+        interruptions_card = make_card("干扰来源")
+        self.interruptions_layout = QVBoxLayout()
+        self.interruptions_layout.setSpacing(10)
+        interruptions_card.layout().addLayout(self.interruptions_layout)
 
-        sessions_card = make_card("最近专注区块", "展示今天最近 3 次专注时段。")
-        self.daily_session_layout = QVBoxLayout()
-        self.daily_session_layout.setSpacing(10)
-        sessions_card.layout().addLayout(self.daily_session_layout)
-        self.daily_summary_layout.addWidget(sessions_card, 3)
+        interruptions_container = QWidget()
+        container_layout = QVBoxLayout(interruptions_container)
+        container_layout.setContentsMargins(0, 0, 0, 0)
+        container_layout.setSpacing(0)
+        container_layout.addWidget(interruptions_card)
+        container_layout.addStretch(1)
+        self.daily_summary_layout.addWidget(interruptions_container, 2)
 
         layout.addLayout(self.daily_summary_layout)
         layout.addStretch(1)
@@ -1703,7 +1824,7 @@ class DashboardWindow(QMainWindow):
 
     def _create_daily_hourly_chart(self) -> QWidget:
         self.daily_hourly_chart = LineChartWidget()
-        self.daily_peak_hint = QLabel("暂无高效时段。")
+        self.daily_peak_hint = QLabel("—")
         self.daily_peak_hint.setObjectName("mutedLabel")
         wrapper = QWidget()
         wrapper_layout = QVBoxLayout(wrapper)
@@ -1730,12 +1851,12 @@ class DashboardWindow(QMainWindow):
         self.week_metrics_layout.addWidget(self.week_best_day_metric)
         layout.addLayout(self.week_metrics_layout)
 
-        chart_card = make_card("七日趋势", "展示最近七天的活跃记录总量。")
+        chart_card = make_card("七日趋势")
         self.weekly_summary_chart = BarChartWidget()
         chart_card.layout().addWidget(self.weekly_summary_chart)
         layout.addWidget(chart_card)
 
-        breakdown_card = make_card("每日明细", "按天查看时长与评分。")
+        breakdown_card = make_card("每日明细")
         self.week_row_layout = QVBoxLayout()
         self.week_row_layout.setSpacing(10)
         breakdown_card.layout().addLayout(self.week_row_layout)
@@ -1750,7 +1871,7 @@ class DashboardWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(16)
 
-        hero = make_card("进度亮点", "成就会根据近期专注与稳定性自动解锁。")
+        hero = make_card("进度亮点")
         hero_layout = hero.layout()
         self.achievement_metrics_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         self.achievement_metrics_layout.setSpacing(16)
@@ -1763,14 +1884,14 @@ class DashboardWindow(QMainWindow):
         hero_layout.addLayout(self.achievement_metrics_layout)
         self.next_achievement_title_label = QLabel("下一枚成就将在有进度后显示。")
         self.next_achievement_title_label.setObjectName("rowTitle")
-        self.next_achievement_detail_label = QLabel("优先显示最接近解锁的目标。")
+        self.next_achievement_detail_label = QLabel("")
         self.next_achievement_detail_label.setObjectName("mutedLabel")
         self.next_achievement_detail_label.setWordWrap(True)
         hero_layout.addWidget(self.next_achievement_title_label)
         hero_layout.addWidget(self.next_achievement_detail_label)
         layout.addWidget(hero)
 
-        cards_card = make_card("成就墙", "未解锁目标会保留，方便继续冲刺。")
+        cards_card = make_card("成就墙")
         self.achievement_filter_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         self.achievement_filter_layout.setSpacing(10)
         self.achievement_filter_buttons = {}
@@ -1798,18 +1919,7 @@ class DashboardWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(16)
 
-        summary_card = make_card("设置总览", "快速查看当前状态、保留策略和规则规模。")
-        self.settings_summary_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
-        self.settings_summary_layout.setSpacing(16)
-        self.settings_status_metric = MetricCard("当前状态")
-        self.settings_retention_metric = MetricCard("保留时长")
-        self.settings_rules_metric = MetricCard("规则规模")
-        self.settings_summary_layout.addWidget(self.settings_status_metric)
-        self.settings_summary_layout.addWidget(self.settings_retention_metric)
-        self.settings_summary_layout.addWidget(self.settings_rules_metric)
-        summary_card.layout().addLayout(self.settings_summary_layout)
-
-        retention_card = make_card("数据保留周期", "常用策略做成可选卡片，超期记录会自动清理。")
+        retention_card = make_card("数据保留周期")
         retention_layout = retention_card.layout()
         self.retention_button_group = QButtonGroup(self)
         self.retention_button_group.setExclusive(True)
@@ -1817,18 +1927,11 @@ class DashboardWindow(QMainWindow):
         presets_grid = QGridLayout()
         presets_grid.setHorizontalSpacing(12)
         presets_grid.setVerticalSpacing(12)
-        retention_presets = [
-            (7, "短期调试", "适合快速试用"),
-            (30, "标准 30 天", "推荐默认值"),
-            (90, "季度回顾", "保留近一季"),
-            (180, "半年视角", "更长趋势分析"),
-            (365, "全年记录", "适合年度复盘"),
-        ]
-        for index, (days, title, desc) in enumerate(retention_presets):
-            button = QPushButton("{0} 天\n{1}".format(days, title))
+        for index, days in enumerate((7, 30, 90, 180, 365)):
+            button = QPushButton("{0} 天".format(days))
             button.setProperty("settingChoice", True)
             button.setCheckable(True)
-            button.setToolTip(desc)
+            button.setFixedHeight(56)
             button.clicked.connect(lambda checked=False, current=days: self._handle_retention_preset(current))
             self.retention_button_group.addButton(button)
             self.retention_option_buttons[days] = button
@@ -1838,27 +1941,24 @@ class DashboardWindow(QMainWindow):
         retention_more_row = QHBoxLayout()
         retention_more_row.setContentsMargins(0, 0, 0, 0)
         retention_more_row.setSpacing(10)
-        more_label = QLabel("更多选项")
-        more_label.setObjectName("mutedLabel")
         self.retention_combo = self._build_retention_combo()
         self.retention_combo.currentIndexChanged.connect(self._handle_retention_combo_changed)
-        retention_more_row.addWidget(more_label)
         retention_more_row.addWidget(self.retention_combo, 0)
         retention_more_row.addStretch(1)
         retention_layout.addLayout(retention_more_row)
 
-        rules_card = make_card("网站分类规则", "按分类维护匹配关键词。点击右上角可删除单个标签。")
+        rules_card = make_card("分类规则")
         self.rule_editors_layout = QVBoxLayout()
         self.rule_editors_layout.setSpacing(12)
         rules_card.layout().addLayout(self.rule_editors_layout)
 
-        tester_card = make_card("规则测试器", "输入域名，立即预览当前可视化规则会将它归到哪一类。")
+        tester_card = make_card("规则测试器")
         tester_layout = tester_card.layout()
         self.rule_tester_input_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         self.rule_tester_input_layout.setContentsMargins(0, 0, 0, 0)
         self.rule_tester_input_layout.setSpacing(10)
         self.rule_tester_input = QLineEdit()
-        self.rule_tester_input.setPlaceholderText("例如 jira.company.com 或 github.com")
+        self.rule_tester_input.setPlaceholderText("例如 jira.company.com 或 code.exe")
         self.rule_tester_input.textChanged.connect(lambda _text: self._run_rule_tester())
         self.rule_tester_run_button = QPushButton("测试")
         self.rule_tester_run_button.setObjectName("secondaryButton")
@@ -1876,12 +1976,12 @@ class DashboardWindow(QMainWindow):
         self.rule_tester_result_layout.addWidget(self.rule_tester_match_metric)
         self.rule_tester_result_layout.addWidget(self.rule_tester_state_metric)
         tester_layout.addLayout(self.rule_tester_result_layout)
-        self.rule_tester_detail_label = QLabel("规则测试器会直接读取当前面板里的分类关键词。")
+        self.rule_tester_detail_label = QLabel("")
         self.rule_tester_detail_label.setObjectName("mutedLabel")
         self.rule_tester_detail_label.setWordWrap(True)
         tester_layout.addWidget(self.rule_tester_detail_label)
 
-        advanced_card = make_card("高级 JSON", "需要更复杂的规则结构时，可在这里手动编辑并应用。")
+        advanced_card = make_card("高级 JSON")
         advanced_layout = advanced_card.layout()
         self.advanced_actions_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         self.advanced_actions_layout.setContentsMargins(0, 0, 0, 0)
@@ -1907,7 +2007,53 @@ class DashboardWindow(QMainWindow):
         self.rules_edit.hide()
         advanced_layout.addWidget(self.rules_edit)
 
-        settings_card = make_card("操作", "保存当前配置，或删除本地数据重新开始。")
+        collect_card = make_card("采集与连接")
+        collect_layout = QVBoxLayout()
+        collect_layout.setSpacing(12)
+
+        idle_row = QHBoxLayout()
+        idle_row.setSpacing(12)
+        idle_label = QLabel("空闲判定")
+        idle_label.setObjectName("rowTitle")
+        self.idle_combo = QComboBox()
+        for seconds, label in ((60, "1 分钟"), (120, "2 分钟"), (300, "5 分钟"), (0, "不检测")):
+            self.idle_combo.addItem(label, seconds)
+        self.idle_combo.currentIndexChanged.connect(self._mark_settings_dirty)
+        idle_row.addWidget(idle_label)
+        idle_row.addStretch(1)
+        idle_row.addWidget(self.idle_combo)
+        collect_layout.addLayout(idle_row)
+
+        bridge_row = QHBoxLayout()
+        bridge_row.setSpacing(12)
+        bridge_label = QLabel("浏览器扩展")
+        bridge_label.setObjectName("rowTitle")
+        self.bridge_status_label = QLabel("未连接")
+        self.bridge_status_label.setObjectName("mutedLabel")
+        self.bridge_token_edit = QLineEdit()
+        self.bridge_token_edit.setReadOnly(True)
+        self.bridge_token_edit.setPlaceholderText("配对口令")
+        self.copy_token_button = QPushButton("复制口令")
+        self.copy_token_button.setObjectName("secondaryButton")
+        self.copy_token_button.clicked.connect(self.copy_bridge_token)
+        bridge_row.addWidget(bridge_label)
+        bridge_row.addWidget(self.bridge_status_label)
+        bridge_row.addWidget(self.bridge_token_edit, 1)
+        bridge_row.addWidget(self.copy_token_button)
+        collect_layout.addLayout(bridge_row)
+        collect_card.layout().addLayout(collect_layout)
+
+        exclusions_card = make_card("排除名单")
+        self.exclusion_editor = RuleCategoryEditor(
+            category="不记录",
+            accent=ERROR,
+            on_changed=self._handle_exclusion_changed,
+            placeholder="输入应用、标题或域名，例如 1password.exe",
+        )
+        self.exclusion_editor.set_patterns(self._last_saved_exclusions)
+        exclusions_card.layout().addWidget(self.exclusion_editor)
+
+        settings_card = make_card("操作")
         self.settings_button_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         self.settings_button_layout.setSpacing(12)
         self.save_button = QPushButton("保存设置")
@@ -1921,29 +2067,45 @@ class DashboardWindow(QMainWindow):
         self.settings_button_layout.addStretch(1)
         settings_card.layout().addLayout(self.settings_button_layout)
 
-        notice = make_card("隐私说明", "本应用仅面向本人自我追踪。")
-        notice.layout().addWidget(
-            QLabel(
-                "前台应用名称、窗口标题以及可选浏览器域名都会保存在本地 SQLite 中。"
-                "本应用不会记录按键内容，浏览器上下文也只接受你自行安装的扩展提供的数据。"
-            )
-        )
-        notice.layout().itemAt(notice.layout().count() - 1).widget().setObjectName("mutedLabel")
-        notice.layout().itemAt(notice.layout().count() - 1).widget().setWordWrap(True)
-        layout.addWidget(summary_card)
+        layout.addWidget(collect_card)
         layout.addWidget(retention_card)
         layout.addWidget(rules_card)
+        layout.addWidget(exclusions_card)
         layout.addWidget(tester_card)
         layout.addWidget(advanced_card)
         layout.addWidget(settings_card)
-        layout.addWidget(notice)
         layout.addStretch(1)
 
         self._set_selected_retention_days(self._last_saved_retention)
+        self._set_idle_threshold(self._last_saved_idle)
         self._rebuild_rule_editors(self._last_saved_rules)
         self._refresh_rules_json_preview(force=True)
         self._run_rule_tester()
         return page
+
+    def _handle_exclusion_changed(self) -> None:
+        if self._visual_rule_sync:
+            return
+        self._mark_settings_dirty()
+
+    def _collect_exclusions(self) -> List[str]:
+        return self.exclusion_editor.get_patterns()
+
+    def _selected_idle_threshold(self) -> int:
+        value = self.idle_combo.currentData()
+        return int(value if value is not None else 120)
+
+    def _set_idle_threshold(self, seconds: int) -> None:
+        index = self.idle_combo.findData(int(seconds))
+        if index < 0:
+            index = self.idle_combo.findData(120)
+        self.idle_combo.blockSignals(True)
+        self.idle_combo.setCurrentIndex(max(0, index))
+        self.idle_combo.blockSignals(False)
+
+    def copy_bridge_token(self) -> None:
+        QApplication.clipboard().setText(self.bridge_token_edit.text())
+        self.bridge_status_label.setText("口令已复制")
 
     def _build_retention_combo(self) -> QComboBox:
         combo = QComboBox()
@@ -1997,6 +2159,7 @@ class DashboardWindow(QMainWindow):
                 category=category,
                 accent=category_accent(category),
                 on_changed=self._handle_visual_rule_changed,
+                placeholder="域名、进程名或标题关键词，例如 code.exe",
             )
             editor.set_patterns(rules.get(category, []))
             self._rule_editors[category] = editor
@@ -2054,44 +2217,37 @@ class DashboardWindow(QMainWindow):
         self._mark_settings_dirty()
         self._run_rule_tester()
 
-    def _find_rule_match(self, domain: str, rules: Dict[str, List[str]]) -> Tuple[str, Optional[str]]:
-        normalized_domain = (domain or "").strip().lower()
-        if not normalized_domain:
+    def _find_rule_match(self, value: str, rules: Dict[str, List[str]]) -> Tuple[str, Optional[str]]:
+        normalized_value = (value or "").strip().lower()
+        if not normalized_value:
             return "--", None
-        category = classify_domain(normalized_domain, rules)
-        if category in (None, "未分类"):
-            return "未分类", None
         for current_category in self._sorted_rule_categories(rules):
             for pattern in rules.get(current_category, []):
                 candidate = str(pattern).strip().lower()
-                if candidate and candidate in normalized_domain:
+                if candidate and candidate in normalized_value:
                     return current_category, pattern
-        return category, None
+        return "未分类", None
 
     def _run_rule_tester(self) -> None:
         if not hasattr(self, "rule_tester_input"):
             return
-        domain = self.rule_tester_input.text().strip()
-        if not domain:
+        value = self.rule_tester_input.text().strip()
+        if not value:
             self.rule_tester_category_metric.set_value("--")
             self.rule_tester_match_metric.set_value("--")
             self.rule_tester_state_metric.set_value("等待输入")
-            self.rule_tester_detail_label.setText("规则测试器会直接读取当前面板里的分类关键词。")
+            self.rule_tester_detail_label.setText("")
             return
         rules = self._collect_visual_rules()
-        category, matched_pattern = self._find_rule_match(domain, rules)
+        category, matched_pattern = self._find_rule_match(value, rules)
         self.rule_tester_category_metric.set_value(category)
         self.rule_tester_match_metric.set_value(matched_pattern or "未命中")
         state = "已命中" if matched_pattern else "默认结果"
         self.rule_tester_state_metric.set_value(state)
         if matched_pattern:
-            self.rule_tester_detail_label.setText(
-                "域名 {0} 已命中“{1}”分类中的关键词 {2}。".format(domain, category, matched_pattern)
-            )
+            self.rule_tester_detail_label.setText("命中“{0}” · {1}".format(category, matched_pattern))
         else:
-            self.rule_tester_detail_label.setText(
-                "域名 {0} 当前不会命中任何关键词，将显示为“{1}”。".format(domain, category)
-            )
+            self.rule_tester_detail_label.setText("未命中，归为“{0}”".format(category))
 
     def _wrap_scrollable_chart(self, widget: QWidget) -> QWidget:
         scroll = QScrollArea()
@@ -2110,9 +2266,7 @@ class DashboardWindow(QMainWindow):
         for button_index, button in enumerate(self.nav_buttons):
             button.setChecked(button_index == index)
         key = ["dashboard", "daily", "weekly", "achievements", "settings"][index]
-        title, subtitle = self.page_titles[key]
-        self.page_title_label.setText(title)
-        self.page_subtitle_label.setText(subtitle)
+        self.page_title_label.setText(self.page_titles[key])
 
     def _mark_settings_dirty(self) -> None:
         self._settings_dirty = True
@@ -2121,18 +2275,27 @@ class DashboardWindow(QMainWindow):
         value = combo.currentData()
         return int(value if value is not None else 30)
 
+    def _current_preferences(self) -> Dict[str, object]:
+        return {
+            "retention_days": self._selected_retention_days(self.retention_combo),
+            "classification_rules": self._collect_visual_rules(),
+            "excluded_patterns": self._collect_exclusions(),
+            "idle_threshold_seconds": self._selected_idle_threshold(),
+        }
+
     def apply_quick_retention(self) -> None:
         retention_days = self._selected_retention_days(self.quick_retention_combo)
         self._set_selected_retention_days(retention_days)
+        prefs = self._current_preferences()
+        prefs["retention_days"] = retention_days
         self._force_settings_sync = True
-        self._on_save_settings(retention_days, dict(self._last_saved_rules))
+        self._on_save_settings(prefs)
 
     def save_settings_from_editor(self) -> None:
         try:
-            retention_days = self._selected_retention_days(self.retention_combo)
-            normalized = self._collect_visual_rules()
+            prefs = self._current_preferences()
             self._force_settings_sync = True
-            self._on_save_settings(retention_days, normalized)
+            self._on_save_settings(prefs)
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "设置无效", str(exc))
             return
@@ -2162,65 +2325,46 @@ class DashboardWindow(QMainWindow):
 
     def update_dashboard(self, payload: dict) -> None:
         today_summary = payload["today_summary"]
-        latest_sample = payload["latest_sample"] or {}
         monitoring_enabled = payload["monitoring_enabled"]
         score_breakdown = payload["score_breakdown"]
-
-        self.active_app_badge.set_app_name(latest_sample.get("app_name", "-"))
-        self.window_title_label.setMarqueeText(latest_sample.get("window_title", "等待活动"))
-        context_parts = []
-        if latest_sample.get("domain"):
-            context_parts.append(latest_sample["domain"])
-        if latest_sample.get("category"):
-            context_parts.append(latest_sample["category"])
-        if latest_sample.get("sampled_at"):
-            context_parts.append("最近 {0}".format(latest_sample["sampled_at"][-8:]))
-        self.current_context_label.setText("  |  ".join(context_parts) if context_parts else "暂无活动记录")
 
         status_text = {
             "active": "正在统计",
             "paused": "已暂停统计",
             "error": "统计已降级",
+            "idle": "空闲",
+            "locked": "已锁屏",
         }.get(payload["status"], "正在统计")
-        self.status_text_label.setText(status_text)
-        self.status_dot.set_status(payload["status"])
-        if payload["bridge_error"]:
-            self.status_detail_label.setText("浏览器桥接已降级")
-            self.status_detail_label.setToolTip(payload["bridge_error"])
-        elif monitoring_enabled:
-            self.status_detail_label.setText("本地采样与扩展桥接正常")
-            self.status_detail_label.setToolTip("")
-        else:
-            self.status_detail_label.setText("统计已暂停")
-            self.status_detail_label.setToolTip("")
-        self.hero_score_reason_label.setText(score_breakdown["headline"])
-        self.hero_score_reason_label.setToolTip(score_breakdown.get("detail", ""))
+        self.global_status_label.setText(status_text)
 
         self.score_ring.set_score(payload["current_score"])
-        self.total_time_metric.set_value(format_duration(today_summary["total_seconds"]) if today_summary["total_seconds"] else "00分 00秒")
-        self.focus_streak_metric.set_value(compact_duration(payload["longest_session_seconds"]) if payload["longest_session_seconds"] else "--")
-        self.average_score_metric.set_value("{0}/100".format(payload["average_score"]))
+        self.total_time_label.setText(
+            format_duration(today_summary["total_seconds"]) if today_summary["total_seconds"] else "00分 00秒"
+        )
+        self.score_average_label.setText("平均 {0}/100".format(payload["average_score"]))
 
         self.weekly_bar_chart.set_series(payload["weekly_series"])
         self.hourly_line_chart.set_series(payload["hourly_series"])
-        self.peak_hour_hint.setText(payload["peak_hour_label"] or "采样更多后会显示高效时段。")
+        self.peak_hour_hint.setText(payload["peak_hour_label"] or "—")
 
         self._populate_app_rankings(payload["app_rankings"])
-        self._populate_sessions(self.sessions_layout, payload["recent_sessions"], "暂无专注时段。")
-        self._populate_achievement_preview(payload["achievements"])
 
         self.pause_button.setText("暂停统计" if monitoring_enabled else "恢复统计")
 
         today_total_seconds = int(today_summary.get("total_seconds", 0))
         sample_count = int(payload.get("today_sample_count", 0))
+        if sample_count:
+            self.total_time_detail.setText("{0} 个样本".format(sample_count))
+        else:
+            self.total_time_detail.setText("暂无记录")
         primary_app = payload["app_rankings"][0] if payload["app_rankings"] else None
         longest_session = today_summary["longest_sessions"][0] if today_summary["longest_sessions"] else None
 
         self.daily_total_metric.set_value(format_duration(today_total_seconds) if today_total_seconds else "00分 00秒")
         if sample_count:
-            self.daily_total_metric.set_detail("已记录 {0} 条前台样本".format(sample_count))
+            self.daily_total_metric.set_detail("{0} 个样本".format(sample_count))
         else:
-            self.daily_total_metric.set_detail("今天还没有前台样本。")
+            self.daily_total_metric.set_detail("暂无记录")
 
         primary_app_seconds = int(primary_app.get("seconds", 0)) if primary_app else 0
         self.daily_switch_metric.set_value(format_duration(primary_app_seconds) if primary_app_seconds else "--")
@@ -2245,10 +2389,10 @@ class DashboardWindow(QMainWindow):
         else:
             self.daily_longest_metric.set_detail("暂无连续专注记录")
         self.daily_hourly_chart.set_series(payload["hourly_series"])
-        self.daily_peak_hint.setText(payload["peak_hour_label"] or "暂无高效时段。")
+        self.daily_peak_hint.setText(payload["peak_hour_label"] or "—")
         self._populate_score_breakdown(score_breakdown)
-        self._populate_score_chips(today_summary["score_series"])
-        self._populate_sessions(self.daily_session_layout, payload["recent_sessions"], "暂无专注时段。")
+        self._populate_interruptions(payload.get("interruptions", []))
+        self._update_bridge_status(payload.get("extension_last_event_at"))
 
         self.week_total_metric.set_value(format_duration(payload["weekly_total_seconds"]) if payload["weekly_total_seconds"] else "00分 00秒")
         weekly_average = 0
@@ -2267,13 +2411,7 @@ class DashboardWindow(QMainWindow):
         self._achievement_items = list(payload["achievements"])
         self._refresh_achievement_sections()
 
-        settings = payload["settings"]
-        total_rules = sum(len(patterns) for patterns in settings["classification_rules"].values())
-        self.settings_status_metric.set_value(status_text)
-        self.settings_retention_metric.set_value("{0} 天".format(settings["retention_days"]))
-        self.settings_rules_metric.set_value("{0} 条".format(total_rules))
-
-        self._sync_settings_from_payload(settings)
+        self._sync_settings_from_payload(payload["settings"])
         self._show_new_achievement_toast(payload["achievements"])
 
     def _populate_app_rankings(self, rankings: List[dict]) -> None:
@@ -2291,78 +2429,106 @@ class DashboardWindow(QMainWindow):
             self.apps_list_layout.addWidget(row)
         self.apps_list_layout.addStretch(1)
 
-    def _populate_sessions(self, layout, sessions: List[dict], empty_text: str) -> None:
-        clear_layout(layout)
-        if not sessions:
-            label = QLabel(empty_text)
-            label.setObjectName("mutedLabel")
-            layout.addWidget(label)
+    def _populate_interruptions(self, items: List[dict]) -> None:
+        clear_layout(self.interruptions_layout)
+        if not items:
+            empty = QLabel("暂无中断记录。")
+            empty.setObjectName("mutedLabel")
+            self.interruptions_layout.addWidget(empty)
             return
-        for item in sessions:
-            row = SessionRow()
-            row.set_data(item)
-            layout.addWidget(row)
-        layout.addStretch(1)
+        for item in items:
+            row = QFrame()
+            row.setObjectName("listCard")
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(14, 10, 14, 10)
+            row_layout.setSpacing(10)
+            app_name = str(item.get("app_name", ""))
+            name = display_app_name(app_name) if item.get("name") in (None, "", app_name) else item["name"]
+            name_label = QLabel(name)
+            name_label.setObjectName("rowTitle")
+            meta_label = QLabel(
+                "{0} 次 · 影响 {1}".format(
+                    int(item.get("count", 0)),
+                    compact_duration(int(item.get("focused_seconds", 0))),
+                )
+            )
+            meta_label.setObjectName("mutedLabel")
+            row_layout.addWidget(name_label, 1)
+            row_layout.addWidget(meta_label)
+            if item.get("context"):
+                row.setToolTip(str(item["context"]))
+            self.interruptions_layout.addWidget(row)
+        self.interruptions_layout.addStretch(1)
 
-    def _populate_achievement_preview(self, achievements: List[dict]) -> None:
-        clear_layout(self.achievement_preview_layout)
-        if not achievements:
-            label = QLabel("暂无成就数据。")
-            label.setObjectName("mutedLabel")
-            self.achievement_preview_layout.addWidget(label)
+    def _update_bridge_status(self, last_event: Optional[datetime]) -> None:
+        if last_event is None:
+            self.bridge_status_label.setText("未连接")
             return
-        for item in achievements[:3]:
-            card = AchievementCard()
-            card.set_data(item)
-            self.achievement_preview_layout.addWidget(card)
+        age_seconds = (datetime.now() - last_event).total_seconds()
+        if age_seconds <= 300:
+            self.bridge_status_label.setText("已连接")
+        else:
+            self.bridge_status_label.setText("最近 {0}".format(last_event.strftime("%m-%d %H:%M")))
 
     def _populate_score_breakdown(self, breakdown: dict) -> None:
         clear_layout(self.score_breakdown_layout)
-        headline = QLabel(breakdown.get("headline", "暂无活跃度评分。"))
-        headline.setObjectName("rowTitle")
-        headline.setWordWrap(True)
-        detail = QLabel(breakdown.get("detail", ""))
-        detail.setObjectName("mutedLabel")
-        detail.setWordWrap(True)
-        self.score_breakdown_layout.addWidget(headline)
-        self.score_breakdown_layout.addWidget(detail)
         factors = breakdown.get("factors", [])
         if not factors:
-            empty = QLabel("至少需要一个完整区块才会显示拆解。")
+            empty = QLabel("记录满 10 分钟后显示")
             empty.setObjectName("mutedLabel")
             self.score_breakdown_layout.addWidget(empty)
             return
+
+        header = QHBoxLayout()
+        header.setSpacing(8)
+        score_label = QLabel(str(int(breakdown.get("score", 0))))
+        score_label.setObjectName("heroValue")
+        score_max = QLabel("/100")
+        score_max.setObjectName("mutedLabel")
+        level_label = QLabel(str(breakdown.get("level", "")))
+        level_label.setObjectName("rowTitle")
+        time_label = QLabel(str(breakdown.get("bucket_label", "")))
+        if breakdown.get("partial"):
+            time_label.setText("{0} · 进行中".format(time_label.text()))
+        time_label.setObjectName("mutedLabel")
+        header.addWidget(score_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        header.addWidget(score_max, 0, Qt.AlignmentFlag.AlignBottom)
+        header.addSpacing(10)
+        header.addWidget(level_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        header.addStretch(1)
+        header.addWidget(time_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.score_breakdown_layout.addLayout(header)
+
+        formula = QLabel(str(breakdown.get("formula", "")))
+        formula.setObjectName("mutedLabel")
+        self.score_breakdown_layout.addWidget(formula)
+
+        improvement = breakdown.get("improvement")
+        if improvement:
+            hint = QFrame()
+            hint.setObjectName("listCard")
+            hint_layout = QHBoxLayout(hint)
+            hint_layout.setContentsMargins(14, 10, 14, 10)
+            hint_layout.setSpacing(8)
+            prefix = QLabel("最值得改善")
+            prefix.setObjectName("mutedLabel")
+            text = QLabel(
+                "{0} · {1} · +{2} 分".format(
+                    improvement.get("label", ""),
+                    improvement.get("note", ""),
+                    int(improvement.get("gain", 0)),
+                )
+            )
+            text.setObjectName("rowTitle")
+            hint_layout.addWidget(prefix)
+            hint_layout.addWidget(text, 1)
+            self.score_breakdown_layout.addWidget(hint)
+
         for item in factors:
             row = InsightProgressRow()
             row.set_data(item)
             self.score_breakdown_layout.addWidget(row)
         self.score_breakdown_layout.addStretch(1)
-
-    def _populate_score_chips(self, score_series: List[dict]) -> None:
-        clear_layout(self.score_chip_layout)
-        if not score_series:
-            label = QLabel("暂无评分区块。")
-            label.setObjectName("mutedLabel")
-            self.score_chip_layout.addWidget(label)
-            return
-        for entry in score_series[-6:]:
-            chip = QFrame()
-            chip.setObjectName("listCard")
-            chip_layout = QHBoxLayout(chip)
-            chip_layout.setContentsMargins(16, 12, 16, 12)
-            chip_layout.setSpacing(12)
-            time_label = QLabel(entry["bucket_start"].strftime("%H:%M"))
-            time_label.setObjectName("rowTitle")
-            score_label = QLabel("评分 {0}".format(entry["score"]))
-            score_label.setObjectName("rowValue")
-            meta_label = QLabel("切换 {0} 次".format(entry["switches"]))
-            meta_label.setObjectName("mutedLabel")
-            chip_layout.addWidget(time_label)
-            chip_layout.addStretch(1)
-            chip_layout.addWidget(meta_label)
-            chip_layout.addWidget(score_label)
-            self.score_chip_layout.addWidget(chip)
-        self.score_chip_layout.addStretch(1)
 
     def _populate_week_rows(self, weekly_series: List[dict]) -> None:
         clear_layout(self.week_row_layout)
@@ -2416,22 +2582,38 @@ class DashboardWindow(QMainWindow):
             self.next_achievement_title_label.setText(
                 "下一枚：{0}（{1}）".format(next_item["title"], next_item.get("group", ""))
             )
-            self.next_achievement_detail_label.setText(
-                "{0} · 当前进度 {1}".format(next_item["description"], next_item.get("progress_text", "--"))
-            )
+            self.next_achievement_detail_label.setText(next_item.get("progress_text", "--"))
         else:
-            self.next_achievement_title_label.setText("本轮成就已全部解锁。")
-            self.next_achievement_detail_label.setText("继续记录后可再扩展更高阶目标。")
+            self.next_achievement_title_label.setText("已全部解锁")
+            self.next_achievement_detail_label.setText("")
 
     def _sync_settings_from_payload(self, settings: dict) -> None:
-        self._last_saved_rules = dict(settings["classification_rules"])
+        new_rules = dict(settings["classification_rules"])
+        new_exclusions = list(settings.get("excluded_patterns", []) or [])
+        new_idle = int(settings.get("idle_threshold_seconds", 120) or 0)
+        rules_changed = new_rules != self._last_saved_rules
+        exclusions_changed = new_exclusions != self._last_saved_exclusions
+        idle_changed = new_idle != self._last_saved_idle
+
+        self._last_saved_rules = new_rules
         self._last_saved_retention = int(settings["retention_days"])
+        self._last_saved_exclusions = new_exclusions
+        self._last_saved_idle = new_idle
+
+        token = str(settings.get("bridge_token", "") or "")
+        if token and self.bridge_token_edit.text() != token:
+            self.bridge_token_edit.setText(token)
 
         if self._force_settings_sync or not self._settings_dirty:
             self._set_selected_retention_days(self._last_saved_retention)
             self._set_retention_combo_value(self.quick_retention_combo, self._last_saved_retention)
-            self._rebuild_rule_editors(self._last_saved_rules)
-            self._refresh_rules_json_preview(force=True)
+            if self._force_settings_sync or rules_changed:
+                self._rebuild_rule_editors(self._last_saved_rules)
+                self._refresh_rules_json_preview(force=True)
+            if self._force_settings_sync or exclusions_changed:
+                self.exclusion_editor.set_patterns(self._last_saved_exclusions)
+            if self._force_settings_sync or idle_changed:
+                self._set_idle_threshold(self._last_saved_idle)
             self._settings_dirty = False
             self._force_settings_sync = False
         self._run_rule_tester()
@@ -2451,52 +2633,35 @@ class DashboardWindow(QMainWindow):
             self.toast.show_message(self.toast.label.text(), self.centralWidget().rect())
 
     def _update_responsive_layouts(self) -> None:
-        content_width = self.page_stack.width() if hasattr(self, "page_stack") else self.width()
-        hero_medium = content_width < 1420
-        medium = content_width < 1260
-        narrow = content_width < 1120
-        compact = content_width < 960
+        content_width = self.width() - 54 - 180
+        medium = content_width < 1100
+        narrow = content_width < 1020
+        compact = content_width < 900
 
         if hasattr(self, "sidebar"):
-            self.sidebar.setFixedWidth(156 if compact else 168 if medium else 180)
+            self.sidebar.setFixedWidth(156 if compact else 172 if medium else 180)
 
-        if hasattr(self, "hero_layout"):
-            self.hero_layout.setDirection(
-                QBoxLayout.Direction.TopToBottom if hero_medium else QBoxLayout.Direction.LeftToRight
-            )
-            self.score_ring.set_diameter(100 if compact else 116 if hero_medium else 136)
-
-        if hasattr(self, "hero_active_layout"):
-            self.hero_active_layout.setDirection(
-                QBoxLayout.Direction.TopToBottom if compact else QBoxLayout.Direction.LeftToRight
+        if hasattr(self, "dashboard_top_layout"):
+            self.dashboard_top_layout.setDirection(
+                QBoxLayout.Direction.TopToBottom if medium else QBoxLayout.Direction.LeftToRight
             )
 
-        if hasattr(self, "hero_status_layout"):
-            self.hero_status_layout.setDirection(
-                QBoxLayout.Direction.TopToBottom if compact else QBoxLayout.Direction.LeftToRight
-            )
+        if hasattr(self, "score_ring"):
+            self.score_ring.set_diameter(96 if compact else 104 if medium else 112)
 
         if hasattr(self, "chart_header_layout"):
-            self.chart_header_layout.setDirection(
-                QBoxLayout.Direction.TopToBottom if compact else QBoxLayout.Direction.LeftToRight
-            )
-            self.chart_header_layout.setAlignment(
-                Qt.AlignmentFlag.AlignLeft if compact else Qt.AlignmentFlag.AlignRight
-            )
+            self.chart_header_layout.setAlignment(Qt.AlignmentFlag.AlignRight)
 
-        for attr in ("dashboard_bottom_layout", "daily_summary_layout"):
-            layout = getattr(self, attr, None)
-            if layout is not None:
-                layout.setDirection(
-                    QBoxLayout.Direction.TopToBottom if medium else QBoxLayout.Direction.LeftToRight
-                )
+        if hasattr(self, "daily_summary_layout"):
+            self.daily_summary_layout.setDirection(
+                QBoxLayout.Direction.TopToBottom if medium else QBoxLayout.Direction.LeftToRight
+            )
 
         for attr in (
             "daily_metrics_layout",
             "week_metrics_layout",
             "achievement_metrics_layout",
             "achievement_filter_layout",
-            "settings_summary_layout",
             "rule_tester_input_layout",
             "rule_tester_result_layout",
             "advanced_actions_layout",
@@ -2507,13 +2672,3 @@ class DashboardWindow(QMainWindow):
                 layout.setDirection(
                     QBoxLayout.Direction.TopToBottom if narrow else QBoxLayout.Direction.LeftToRight
                 )
-
-        if hasattr(self, "quick_actions_layout"):
-            self.quick_actions_layout.setDirection(
-                QBoxLayout.Direction.TopToBottom if narrow else QBoxLayout.Direction.LeftToRight
-            )
-
-        if hasattr(self, "achievement_preview_layout"):
-            self.achievement_preview_layout.setDirection(
-                QBoxLayout.Direction.TopToBottom if narrow else QBoxLayout.Direction.LeftToRight
-            )

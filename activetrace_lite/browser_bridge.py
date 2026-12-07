@@ -1,13 +1,18 @@
 from __future__ import annotations
 
+import hmac
 import json
 import threading
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Optional
+from typing import Callable, List, Optional
 
+from .classifier import matches_exclusion
 from .database import Database
 from .models import BrowserSnapshot
+
+MAX_BODY_BYTES = 16 * 1024
+TOKEN_HEADER = "X-ActiveTrace-Token"
 
 
 class BrowserStateCache:
@@ -32,14 +37,25 @@ class BrowserStateCache:
 
 
 class BrowserBridgeServer:
-    def __init__(self, host: str, port: int, cache: BrowserStateCache, database: Database) -> None:
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        cache: BrowserStateCache,
+        database: Database,
+        token: str = "",
+        exclusion_provider: Optional[Callable[[], List[str]]] = None,
+    ) -> None:
         self.host = host
         self.port = port
         self.cache = cache
         self.database = database
+        self.token = token or ""
+        self.exclusion_provider = exclusion_provider
+        self.last_error = None  # type: Optional[str]
+        self.last_event_at = None  # type: Optional[datetime]
         self._server = None  # type: Optional[ThreadingHTTPServer]
         self._thread = None  # type: Optional[threading.Thread]
-        self.last_error = None  # type: Optional[str]
 
     def start(self) -> None:
         if self._server is not None:
@@ -67,22 +83,37 @@ class BrowserBridgeServer:
 
     def _build_handler(self):
         class BrowserEventHandler(BaseHTTPRequestHandler):
-            server_version = "ActiveTraceLiteBridge/0.1"
+            server_version = "ActiveTraceLiteBridge/0.2"
 
             def do_OPTIONS(self) -> None:
                 self.send_response(204)
-                self.send_header("Access-Control-Allow-Origin", "*")
-                self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
-                self.send_header("Access-Control-Allow-Headers", "Content-Type")
+                self._send_cors_headers()
                 self.end_headers()
+
+            def do_GET(self) -> None:
+                if self.path != "/health":
+                    self._send_json(404, {"ok": False, "error": "not_found"})
+                    return
+                bridge = self.server.bridge  # type: ignore[attr-defined]
+                if not bridge._is_authorized(self.headers.get(TOKEN_HEADER)):
+                    self._send_json(401, {"ok": False, "error": "unauthorized"})
+                    return
+                self._send_json(200, {"ok": True, "app": "ActiveTraceLite"})
 
             def do_POST(self) -> None:
                 if self.path != "/browser-event":
                     self._send_json(404, {"ok": False, "error": "not_found"})
                     return
 
+                bridge = self.server.bridge  # type: ignore[attr-defined]
+                if not bridge._is_authorized(self.headers.get(TOKEN_HEADER)):
+                    self._send_json(401, {"ok": False, "error": "unauthorized"})
+                    return
+
                 try:
                     content_length = int(self.headers.get("Content-Length", "0"))
+                    if content_length <= 0 or content_length > MAX_BODY_BYTES:
+                        raise ValueError("invalid body size")
                     raw_body = self.rfile.read(content_length)
                     payload = json.loads(raw_body.decode("utf-8"))
                     observed_at = payload.get("observed_at")
@@ -94,25 +125,45 @@ class BrowserBridgeServer:
                         title=str(payload.get("title", "")).strip(),
                         observed_at=datetime.fromisoformat(observed_at) if observed_at else datetime.now(),
                     )
+                    if not snapshot.domain:
+                        raise ValueError("empty domain")
                 except Exception as exc:  # noqa: BLE001
                     self._send_json(400, {"ok": False, "error": str(exc)})
                     return
 
-                bridge = self.server.bridge  # type: ignore[attr-defined]
                 bridge.cache.update(snapshot)
-                bridge.database.insert_browser_event(snapshot)
+                patterns = bridge.exclusion_provider() if bridge.exclusion_provider else []
+                if not matches_exclusion(None, snapshot.title, snapshot.domain, patterns):
+                    bridge.database.insert_browser_event(snapshot)
+                bridge.last_event_at = datetime.now()
                 self._send_json(200, {"ok": True})
 
             def log_message(self, format: str, *args: object) -> None:
                 return
+
+            def _send_cors_headers(self) -> None:
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type, " + TOKEN_HEADER)
 
             def _send_json(self, status_code: int, payload: dict) -> None:
                 encoded = json.dumps(payload).encode("utf-8")
                 self.send_response(status_code)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(encoded)))
-                self.send_header("Access-Control-Allow-Origin", "*")
+                self._send_cors_headers()
                 self.end_headers()
                 self.wfile.write(encoded)
 
         return BrowserEventHandler
+
+    def _is_authorized(self, provided: Optional[str]) -> bool:
+        if not self.token:
+            return True
+        try:
+            return hmac.compare_digest(
+                (provided or "").encode("utf-8"),
+                self.token.encode("utf-8"),
+            )
+        except Exception:  # noqa: BLE001
+            return False
